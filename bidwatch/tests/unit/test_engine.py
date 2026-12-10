@@ -1,0 +1,113 @@
+"""P1 引擎集成测试:假适配器跑通 采集→匹配→入库→基线→退出码(不打真站)。"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import AsyncIterator
+
+import pytest
+
+import bidwatch.engine as engine
+import bidwatch.paths as paths
+import bidwatch.sites.registry as registry
+from bidwatch.config import AppConfig, SiteConfig
+from bidwatch.sites.base import NoticeItem, SiteAdapter, SiteMeta
+from bidwatch.windows import Window
+
+
+@dataclass(frozen=True)
+class Cfg:
+    schedule_runs: list = field(default_factory=lambda: ["08:30", "14:30"])
+    pub_date_span_days: int = 30
+    include: list = field(default_factory=lambda: ["avc", "agc"])
+    batch_penetrate: list = field(default_factory=lambda: ["二次设备"])
+    exclude: list = field(default_factory=lambda: ["保洁"])
+    sites: dict = field(default_factory=dict)
+    raw: dict = field(default_factory=lambda: {"nodes": {"ego": {"exe": "ego-browser"}}})
+
+    def enabled_sites(self):
+        return [s for s in self.sites.values() if s.enabled]
+
+
+class FakeAdapter(SiteAdapter):
+    meta = SiteMeta(name="fake", display_name="假站", base_url="http://fake", node="http")
+
+    def __init__(self, config=None):
+        pass
+
+    async def scrape_list(self, ctx, window) -> AsyncIterator[NoticeItem]:
+        yield NoticeItem(site="fake", notice_type="招标公告", native_id="1",
+                         title="某电厂 AVC 系统改造招标公告", url="http://fake/1", pub_date="2026-12-09")
+        yield NoticeItem(site="fake", notice_type="招标公告", native_id="2",
+                         title="食堂保洁服务招标公告", url="http://fake/2", pub_date="2026-12-09")
+        yield NoticeItem(site="fake", notice_type="招标公告", native_id="3",
+                         title="二次设备框架采购公告", url="http://fake/3", pub_date="2026-12-09")
+        yield NoticeItem(site="fake", notice_type="招标公告", native_id="4",
+                         title="办公楼物业管理招标", url="http://fake/4", pub_date="2026-12-09")
+
+    async def scrape_detail(self, ctx, url):
+        return "本项目含 AVC 自动电压控制系统建设" if url.endswith("3") else None
+
+
+@pytest.fixture()
+def env(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(paths, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(paths, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(paths, "LOCK_PATH", tmp_path / "lock")
+    monkeypatch.setattr(paths, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(paths, "BACKUP_DIR", tmp_path / "backup")
+    monkeypatch.setattr(paths, "SPOOL_DIR", tmp_path / "spool")
+
+    @dataclass(frozen=True)
+    class FakeSite(SiteConfig):
+        pass
+
+    registry._REGISTRY["fake"] = FakeAdapter
+    cfg = AppConfig(
+        schedule_runs=["08:30", "14:30"], pub_date_span_days=30,
+        include=["avc", "agc"], batch_penetrate=["二次设备"], exclude=["保洁"],
+        sites={"fake": SiteConfig(key="fake", name="假站", url="http://fake", enabled=True)},
+    )
+    yield cfg
+    registry._REGISTRY.pop("fake", None)
+
+
+def test_first_run_is_baseline(env, tmp_path: Path):
+    code = engine.run_round(config=env, trigger="manual")
+    assert code == 0
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute("SELECT title, status FROM notices ORDER BY title").fetchall()
+    # 首轮基线:AVC 命中与穿透命中都建档为 baselined;保洁/物业被排除不入库
+    statuses = {(r["title"][:6], r["status"]) for r in rows}
+    assert ("某电厂 AV", "baselined") in statuses
+    assert all("保洁" not in r["title"] and "物业" not in r["title"] for r in rows)
+    # 二次设备条目:穿透命中 AVC → 建档
+    assert any("二次设备" in r["title"] and r["status"] == "baselined" for r in rows)
+    assert conn.execute("SELECT value FROM kv WHERE key='baseline_done'").fetchone() is not None
+    conn.close()
+
+
+def test_second_run_marks_pending(env, tmp_path: Path):
+    engine.run_round(config=env, trigger="manual")   # 基线
+    # 清掉已有公告,模拟"第二轮来了新公告"
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.execute("DELETE FROM notices")
+    conn.commit()
+    conn.close()
+    code = engine.run_round(config=env, trigger="scheduled", slot="morning")
+    assert code == 0
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute("SELECT status FROM notices").fetchall()
+    assert rows and all(r["status"] == "pending" for r in rows)   # 非首轮:pending(待 P2 发信)
+    assert conn.execute("SELECT 1 FROM slots WHERE slot='morning'").fetchone() is not None
+    conn.close()
+
+
+def test_window_override_from_date(env):
+    code = engine.run_round(config=env, trigger="manual", from_date="2026-11-01")
+    assert code == 0

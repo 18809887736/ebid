@@ -1,17 +1,80 @@
-"""国能E招适配器(03 §3)。P1 实现:3 类列表页翻页 + 路径日期 + 补漏加深翻页(10 页)。"""
+"""国能E招适配器(03 §3,已验证:纯 HTTP + 正则,无反爬)。
+
+- 三类:001002 招标 / 001003 非招标 / 001004 变更;列表页 /bidweb/001/{分类}/moreinfo.html、2.html、3.html…
+- 行格式:<a href="/bidweb/001/{分类}/{页码}/{yyyymmdd}/{id}.html" title="公告标题">
+- native_id=URL 文件名;发布日期取路径 8 位日期;详情页直接取正文(SITE-02)。
+"""
 
 from __future__ import annotations
 
-from .base import SiteAdapter, SiteMeta
+import logging
+import re
+from datetime import datetime
+from typing import AsyncIterator
+
+from . import http
+from .base import NoticeItem, SiteAdapter, SiteMeta
+from .registry import register
+
+log = logging.getLogger("bidwatch.sites.chnenergy")
+
+CATEGORIES = {"招标公告": "001002", "非招标公告": "001003", "变更公告": "001004"}
+_ROW_RE = re.compile(
+    r'<a\s+href="(?P<href>/bidweb/001/\d+/\d+/(?P<date>\d{8})/(?P<nid>[\w\-]+)\.html)"'
+    r'[^>]*title="(?P<title>[^"]+)"'
+)
+_TAG_RE = re.compile(r"<[^>]+>")
+_BASE = "http://www.chnenergybidding.com.cn"
 
 
+@register
 class ChnenergyAdapter(SiteAdapter):
     meta = SiteMeta(name="chnenergy", display_name="国能E招",
-                    base_url="http://www.chnenergybidding.com.cn",
-                    notice_types=["招标公告", "非招标公告", "变更公告"])
+                    base_url=_BASE, node="http",
+                    notice_types=list(CATEGORIES))
 
-    async def scrape_list(self, ctx, window):
-        raise NotImplementedError("P1 实现(03 §3 已验证通道)")
+    def __init__(self, config: dict | None = None):
+        self.session = http.new_session()
 
-    async def scrape_detail(self, ctx, url):
-        raise NotImplementedError("P1 实现")
+    async def scrape_list(self, ctx, window) -> AsyncIterator[NoticeItem]:
+        for notice_type, code in CATEGORIES.items():
+            pages = window.max_pages  # 无时间查询:常规 3 页,补漏日加深到 10 页
+            for page_no in range(1, pages + 1):
+                page_url = f"{_BASE}/bidweb/001/{code}/" + ("moreinfo.html" if page_no == 1 else f"{page_no}.html")
+                try:
+                    resp = http.http_get(self.session, page_url)
+                    if resp.status_code != 200:
+                        log.warning("%s 列表页 HTTP %s(%s)", notice_type, resp.status_code, page_url)
+                        break
+                except Exception as e:
+                    log.warning("%s 列表页请求失败(%s): %s", notice_type, page_url, e)
+                    break
+                rows = _ROW_RE.finditer(resp.text)
+                count = 0
+                for m in rows:
+                    pub_date = datetime.strptime(m.group("date"), "%Y%m%d").strftime("%Y-%m-%d")
+                    # FR-12:跨度过滤在引擎统一做,这里只产出
+                    yield NoticeItem(
+                        site=self.meta.name, notice_type=notice_type,
+                        native_id=m.group("nid"), title=m.group("title").strip(),
+                        url=_BASE + m.group("href"), pub_date=pub_date,
+                    )
+                    count += 1
+                log.info("%s 第 %d 页: %d 条(%s)", notice_type, page_no, count, page_url)
+                if count == 0:
+                    break  # 该类翻完
+
+    async def scrape_detail(self, ctx, url: str) -> str | None:
+        try:
+            resp = http.http_get(self.session, url)
+            if resp.status_code != 200:
+                return None
+            resp.encoding = resp.apparent_encoding or "utf-8"
+            import html as _html
+            text = _html.unescape(_TAG_RE.sub("", resp.text))
+            text = re.sub(r"[ \t\r]+", " ", text)
+            text = re.sub(r"\n{3,}", "\n\n", text)
+            return text.strip() or None
+        except Exception as e:
+            log.warning("详情请求失败(%s): %s", url, e)
+            return None

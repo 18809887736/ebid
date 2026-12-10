@@ -1,37 +1,64 @@
 """一轮编排(设计稿 §3/§7)。
 
-P0 范围:锁 → 配置 → 空轮入库(run/site_runs 摘要)→ 当日槽位 → 每日备份 → 退出码。
-站点采集与匹配循环在 P1 接入(engine 内 TODO(P1) 标记处)。
+流程:锁 → 配置 → 槽位幂等 → 逐站(采集 → 噪音过滤 → 跨度过滤 → 匹配/穿透 → 去重入库)
+→ 槽位 → 每日备份 → 退出码。首轮自动基线(FR-35)。
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import exitcodes, paths
-from .config import AppConfig, ConfigError, load_config
+from . import baseline, classify, exitcodes, paths, windows
+from .config import AppConfig, ConfigError, SiteConfig, load_config
 from .lock import RoundLock
+from .matcher import KeywordMatcher
+from .sites import registry
+from .sites.base import NoticeItem
+from .sites.http import new_session
 from .storage import backup, db, repo
 
 log = logging.getLogger("bidwatch.engine")
 
-LOCK_WAIT_S = 300.0  # 设计稿 §3.2:拿不到锁最多等 5 分钟,超时退出码 4
+LOCK_WAIT_S = 300.0  # §3.2:拿不到锁最多等 5 分钟,超时退出码 4
+MAX_CONTENT_CHARS = 20000
+
+
+@dataclass
+class SiteOutcome:
+    key: str
+    status: str = "ok"          # ok | empty | blocked | error | partial
+    scanned: int = 0
+    matched: int = 0
+    new: int = 0
+    skipped_noise: int = 0
+    skipped_span: int = 0
+    skipped_seen: int = 0
+    skipped_negcache: int = 0
+    detail_fail: int = 0
+    pages: int = 0
+    error: str | None = None
+    extras: dict = field(default_factory=dict)
+
+    def alerting(self) -> bool:
+        return self.status in ("error", "blocked")
 
 
 def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: str | None = None,
               site: str | None = None, kw: list[str] | None = None, from_date: str | None = None,
               config: AppConfig | None = None) -> int:
-    """执行一轮,返回退出码(FR-40)。参数 cfg_path/config 二选一;site/kw/from_date 为手动轮选项(FR-07)。"""
-    logsetup_logger = logging.getLogger("bidwatch")
+    """执行一轮,返回退出码(FR-40)。site/kw/from_date 为手动轮选项(FR-07)。"""
+    log = logging.getLogger("bidwatch.engine")
     paths.ensure_runtime_dirs()
 
     if config is None:
         try:
             config = load_config(cfg_path or paths.CONFIG_PATH)
         except ConfigError as e:
-            logsetup_logger.error("[配置错误] %s", e)
+            log.error("[配置错误] %s", e)
             return exitcodes.ALERT
 
     lock = RoundLock(paths.LOCK_PATH)
@@ -49,29 +76,54 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
             conn.close()
             return exitcodes.OK
 
-        version = _version()
-        run_id = repo.start_run(conn, trigger=trigger, slot=slot, version=version)
-        log.info("==== 一轮开始 run_id=%s trigger=%s slot=%s 版本=%s ====", run_id, trigger, slot, version)
+        from . import __version__
+        run_id = repo.start_run(conn, trigger=trigger, slot=slot, version=__version__)
+        log.info("==== 一轮开始 run_id=%s trigger=%s slot=%s 版本=%s ====", run_id, trigger, slot, __version__)
 
-        code = exitcodes.OK
-        new_hits = 0
-        sites_summary: dict = {}
+        # 词库(FR-07:手动轮 --kw 临时词覆盖)
+        include = kw if kw else config.include
+        matcher = KeywordMatcher(include, config.batch_penetrate, config.exclude)
 
-        # TODO(P1): 站点采集循环(设计稿 §5 适配器 / §7 窗口与匹配 / classify 页分类)。
-        #   for sc in config.enabled_sites(): 逐站采集 → site_runs/health 写入 → 匹配入库。
-        #   P0 阶段所有站点 enabled=false,此处为空轮。
-        enabled = config.enabled_sites()
-        sites_summary["enabled"] = [s.key for s in enabled]
-        sites_summary["note"] = "P0 骨架:采集循环未接入(见设计稿 §17 分期)"
-        if enabled:
-            log.info("[P0] 检测到 %d 个启用站点,但采集循环属 P1 范围,本轮未采集", len(enabled))
+        # 首轮基线(FR-35)
+        first_run = baseline.is_first_run(conn)
+        if first_run:
+            log.info("[基线] 首轮运行:命中只建档不发信(status=baselined),至多一封激活摘要(P2)")
 
-        # 当日槽位(FR-02):仅定时轮在成功后记完成
-        if slot and code == exitcodes.OK:
+        # 站点集合:config 启用站;--site 手动强制单站(FR-07,忽略 enabled=false)
+        if site:
+            sc = config.sites.get(site)
+            if sc is None:
+                log.error("未知站点代号: %s", site)
+                repo.finish_run(conn, run_id, exitcodes.ALERT, sites_summary={"error": f"未知站点 {site}"})
+                conn.close()
+                return exitcodes.ALERT
+            targets = [replace(sc, enabled=True)]
+            log.info("[手动单站] %s(config 中 enabled=false 也强制执行)", site)
+        else:
+            targets = config.enabled_sites()
+
+        outcomes: list[SiteOutcome] = []
+        codes: list[int] = []
+        for sc in targets:
+            outcome = _run_site(conn, sc, matcher, config, from_date, first_run)
+            outcomes.append(outcome)
+            if outcome.alerting():
+                codes.append(exitcodes.ALERT)
+            log.info("[站点] %s: status=%s 扫=%s 命中=%s 新=%s 噪音=%s 过期=%s 已见=%s 负缓存=%s 详情失败=%s",
+                     sc.key, outcome.status, outcome.scanned, outcome.matched, outcome.new,
+                     outcome.skipped_noise, outcome.skipped_span, outcome.skipped_seen,
+                     outcome.skipped_negcache, outcome.detail_fail)
+
+        overall = exitcodes.worst(*codes) if codes else exitcodes.OK
+        if first_run:
+            # FR-35:基线完成标记 + 激活摘要(邮件在 P2;此处先落日志)
+            total = sum(o.matched for o in outcomes)
+            repo.kv_set(conn, "baseline_done", datetime.now().isoformat(timespec="seconds"))
+            log.info("[基线] 首轮建档完成,共 %d 条命中进入基线库,未发信", total)
+        if slot and overall == exitcodes.OK:
             repo.mark_slot_done(conn, datetime.now().strftime("%Y-%m-%d"), slot, run_id)
             log.info("槽位完成: %s", slot)
 
-        # 每日备份(DATA-21)
         try:
             bak = backup.backup_daily(conn, paths.DB_PATH, paths.BACKUP_DIR)
             if bak:
@@ -79,13 +131,168 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
         except Exception:
             log.exception("备份失败(不影响本轮退出码,看门狗会提示)")
 
-        repo.finish_run(conn, run_id, code, new_hits=new_hits, mail_status=None,
-                        sites_summary=sites_summary)
-        log.info("==== 一轮结束 exit=%s new=%s ====", code, new_hits)
+        summary = {o.key: {"status": o.status, "scanned": o.scanned, "matched": o.matched,
+                           "new": o.new, "error": o.error} for o in outcomes}
+        repo.finish_run(conn, run_id, overall, new_hits=sum(o.new for o in outcomes),
+                        mail_status=None, sites_summary=summary)
+        log.info("==== 一轮结束 exit=%s new=%s ====", overall, sum(o.new for o in outcomes))
         conn.close()
-        return code
+        return overall
 
 
-def _version() -> str:
-    from . import __version__
-    return __version__
+def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
+              from_date: str | None, first_run: bool) -> SiteOutcome:
+    out = SiteOutcome(key=sc.key)
+    try:
+        adapter_cls = registry.get_adapter(sc.key)
+    except registry.SiteNotImplemented as e:
+        out.status, out.error = "error", str(e)
+        _write_site_run(conn, None, out)
+        return out
+
+    adapter = adapter_cls(_adapter_config(sc, config))
+    # ego 类适配器逐词查询用当前词库(手动 --kw 已反映在 matcher.include,FR-07)
+    if getattr(adapter, "keywords", None) is None and hasattr(adapter, "keywords"):
+        adapter.keywords = list(matcher.include[:10])
+    meta = adapter.meta
+
+    # 窗口(§7.1):--from 覆盖起点(FR-07);否则按 last_ok_at 规则
+    if from_date:
+        start = datetime.fromisoformat(from_date)
+        now = datetime.now()
+        window = windows.Window(start=start, end=now, max_pages=windows.ABS_MAX_PAGES,
+                                missed_days=(now - start).days, deep_paging=True, is_catchup=True)
+    else:
+        health = repo.health_get(conn, sc.key)
+        last_ok = None
+        if health and health["last_ok_at"]:
+            try:
+                last_ok = datetime.fromisoformat(health["last_ok_at"])
+            except ValueError:
+                last_ok = None
+        window = windows.compute_window(last_ok, supports_time_query=meta.supports_time_query)
+    log.info("[%s] %s", sc.key, window.reason_text)
+
+    # 采集
+    items: list[NoticeItem] = []
+    try:
+        async def _collect():
+            async def _gen():
+                async for it in adapter.scrape_list(ctx=None, window=window):
+                    yield it
+            return [it async for it in _gen()]
+        items = asyncio.run(_collect())
+    except Exception as e:
+        out.status, out.error = "error", f"{type(e).__name__}: {e}"
+        log.exception("[%s] 采集异常", sc.key)
+        _write_site_run(conn, window, out)
+        repo.health_update(conn, sc.key, ok=False, status="error")
+        return out
+
+    out.scanned = len(items)
+    out.pages = window.max_pages if items else 0
+
+    if not items:
+        out.status = "empty"   # 真空窗;blocked/error 才算失败(§9.1)
+        _write_site_run(conn, window, out)
+        repo.health_update(conn, sc.key, ok=True, status="empty")
+        return out
+
+    now_dt = datetime.now()
+    span_cutoff = now_dt - timedelta(days=config.pub_date_span_days)
+    seen_before = 0
+    for item in items:
+        # 噪音过滤
+        if classify.is_notice_noise(item.title, item.url):
+            out.skipped_noise += 1
+            continue
+        # 跨度过滤(FR-12):无日期放行
+        if item.pub_date:
+            try:
+                if datetime.fromisoformat(item.pub_date[:10]) < span_cutoff:
+                    out.skipped_span += 1
+                    continue
+            except ValueError:
+                pass
+        key = item.dedup_key()
+        if repo.notice_exists(conn, key):
+            out.skipped_seen += 1
+            continue
+
+        # 匹配(FR-20:站内搜索来源直接放行)
+        result = matcher.classify_title(item.title)
+        if item.search_hit and not result.matched:
+            from .matcher import MatchResult
+            result = MatchResult(matched=True, matched_by="搜索命中")
+        if result.excluded_by:
+            continue   # 排除词:丢弃(RR-06 原因已在 matched_by 语义外,计数可加)
+        if not result.matched and result.need_penetration and not item.content:
+            # 批次穿透(FR-19);负缓存只记「成功取回且未命中」(FR-21/RR-06)
+            if item.native_id and repo.negcache_has(conn, item.site, item.native_id):
+                out.skipped_negcache += 1
+                continue
+            detail = None
+            try:
+                detail = asyncio.run(adapter.scrape_detail(ctx=None, url=item.url))
+            except Exception as e:
+                log.warning("[%s] 详情异常(%s): %s", sc.key, item.title[:30], e)
+            if not detail:
+                out.detail_fail += 1   # FR-22:不保存不进负缓存,下一轮重试
+                continue
+            result = matcher.match_with_content(item.title, detail)
+            if not result.matched:
+                if item.native_id:
+                    repo.negcache_add(conn, item.site, item.native_id, "正文已取未命中")
+                out.skipped_negcache += 1
+                continue
+            item.content = detail[:MAX_CONTENT_CHARS]
+        if not result.matched:
+            continue
+
+        out.matched += 1
+        status = "baselined" if first_run else "pending"
+        repo.save_notice(
+            conn, site=item.site, notice_type=item.notice_type, native_id=item.native_id,
+            title=item.title, url=item.url, pub_date=item.pub_date, deadline=item.deadline,
+            purchaser=item.purchaser, search_hit=int(item.search_hit),
+            matched_by=result.matched_by, status=status, content=item.content,
+        )
+        out.new += 1
+
+    out.status = "ok"
+    _write_site_run(conn, window, out)
+    repo.health_update(conn, sc.key, ok=True, status="ok")
+    return out
+
+
+def _adapter_config(sc: SiteConfig, config: AppConfig) -> dict:
+    """传给适配器的运行参数:手动词/常用词(ego 逐词查询)、ego 可执行与超时(§4.1)。"""
+    nodes = (config.raw.get("nodes") or {})
+    ego_cfg = nodes.get("ego") or {}
+    return {
+        "keywords": None,       # 由引擎在实例化后按 matcher.include 注入(见下)
+        "ego_exe": ego_cfg.get("exe", "ego-browser"),
+        "timeout_s": int(ego_cfg.get("timeout_s", 240)),
+        "url": sc.url,
+        "name": sc.name,
+    }
+
+
+def _write_site_run(conn, window, out: SiteOutcome) -> None:
+    try:
+        run_id = repo.last_ok_run(conn)
+        # site_runs 需要 run_id:由 finish_run 前的当前轮写;此处用最近 run 行兜底(P1 简化,完成行稍后更新)
+        conn.execute(
+            """INSERT OR REPLACE INTO site_runs
+               (run_id, site, ok, scanned, matched, new, status, error, window_start, pages)
+               VALUES ((SELECT run_id FROM runs ORDER BY started_at DESC LIMIT 1),?,?,?,?,?,?,?,?,?)""",
+            (out.key, int(out.status == "ok"), out.scanned, out.matched, out.new,
+             out.status, out.error, window.start.isoformat(timespec="seconds") if window else None,
+             out.pages),
+        )
+        conn.commit()
+    except Exception:
+        log.exception("site_runs 写入失败")
+
+
+# 说明:matched_by 记录 FR-24;detail 异常不缓存(RR-06);blocked 永不算真空窗(SITE-G7)。
