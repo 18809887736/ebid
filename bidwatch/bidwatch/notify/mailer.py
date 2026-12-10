@@ -1,1 +1,124 @@
-"""双通道 SMTP(FR-30/36,D-20)。P2 实现;台账对接 repo.deliveries;标题/URL 转义规则见 FR-36。"""
+"""SMTP 发送(FR-30/36)与送达台账编排(DATA-24,范本 BidMonitor storage.py:265-282)。
+
+语义:逐渠道只发「该渠道尚未成功送达」的公告;全渠道都成功才标 notified(FR-29);
+单渠道成功留台账,重发只补缺口(FR-31)。smtp_send 可注入以便测试。
+"""
+
+from __future__ import annotations
+
+import logging
+import smtplib
+import ssl
+from email.header import Header
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+
+from .. import paths
+from .. import secrets
+from ..config import AppConfig, SmtpConfig
+from ..storage import repo
+
+log = logging.getLogger("bidwatch.notify.mailer")
+
+
+def smtp_send(cfg: SmtpConfig, password: str, receiver: str, subject: str,
+              html_part: str, text_part: str) -> bool:
+    """真实 SMTP 发送(可注入替换)。"""
+    if not (cfg.host and cfg.sender and receiver and password):
+        log.error("SMTP 配置不完整: host=%s sender=%s receiver=%s 有无密码=%s",
+                  cfg.host, cfg.sender, receiver, bool(password))
+        return False
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = Header(subject, "utf-8")
+    msg["From"] = cfg.sender
+    msg["To"] = receiver
+    msg.attach(MIMEText(text_part, "plain", "utf-8"))
+    msg.attach(MIMEText(html_part, "html", "utf-8"))
+    try:
+        if cfg.ssl:
+            server = smtplib.SMTP_SSL(cfg.host, cfg.port, context=ssl.create_default_context(), timeout=30)
+        else:
+            server = smtplib.SMTP(cfg.host, cfg.port, timeout=30)
+            server.starttls()
+        try:
+            server.login(cfg.sender, password)
+            server.sendmail(cfg.sender, [receiver], msg.as_string())
+        finally:
+            server.quit()
+        return True
+    except Exception as e:
+        log.error("SMTP 发送失败(%s): %s", cfg.provider or cfg.host, e)
+        return False
+
+
+class Mailer:
+    def __init__(self, config: AppConfig, conn, sender_func=None):
+        self.config = config
+        self.conn = conn
+        self.send = sender_func or smtp_send
+
+    def _channels(self) -> list[tuple[str, SmtpConfig, str]]:
+        """(渠道名, 配置, 密码);凭据未配置的渠道跳过并告警(RR-05)。"""
+        out = []
+        for name in ("smtp_primary", "smtp_secondary"):
+            cfg = getattr(self.config, name)
+            if cfg is None:
+                continue
+            creds = secrets.load_password(name)
+            if creds is None:
+                log.warning("渠道 %s 未配置凭据(auth set %s),跳过", name, name)
+                continue
+            user, password = creds
+            cfg2 = cfg
+            if user and not cfg.sender:
+                cfg2 = SmtpConfig(provider=cfg.provider, host=cfg.host, port=cfg.port,
+                                  ssl=cfg.ssl, sender=user, receiver=cfg.receiver or user)
+            out.append((name, cfg2, password))
+        return out
+
+    def send_pending(self, extra_html: str = "", extra_text: str = "",
+                     subject_suffix: str = "") -> tuple[str, bool, dict[str, bool]]:
+        """发所有待发公告。返回 (mail_status, dual_fail, results);status ∈ sent|partial|dual_fail|no_channels|skipped。"""
+        pending = repo.get_pending(self.conn)
+        channels = self._channels()
+        if not channels:
+            log.warning("无可用邮件渠道(未配置或凭据缺失)——待发 %d 条原样保留", len(pending))
+            return ("skipped" if not pending else "no_channels"), False, {}
+        if not pending and not extra_html:
+            return "sent", False, {}
+
+        site_names = {s.key: s.name for s in self.config.sites.values()}
+        from .digest import build_digest
+        html_part, text_part = build_digest(pending, site_names)
+        if extra_html:
+            html_part += extra_html
+            text_part += "\n\n" + extra_text
+        subject = f"bidwatch 新标 {len(pending)} 条{subject_suffix}"
+
+        results: dict[str, bool] = {}
+        for name, cfg, password in channels:
+            keys_all = [r["dedup_key"] for r in pending]
+            todo = [r for r in pending if r["dedup_key"] not in repo.delivered_keys(
+                self.conn, name, cfg.receiver)]
+            if not todo and pending:
+                results[name] = True    # 该渠道此前已全部送达
+                continue
+            ok = False
+            try:
+                ok = bool(self.send(cfg, password, cfg.receiver, subject, html_part, text_part))
+            except Exception as e:
+                log.error("渠道 %s 发送异常: %s", name, e)
+                ok = False
+            affected = [r["dedup_key"] for r in (todo or pending)]
+            repo.record_delivery(self.conn, affected, name, cfg.receiver, success=ok)
+            results[name] = ok
+            log.info("渠道 %s: %s(%d 条)", name, "成功" if ok else "失败", len(affected))
+
+        complete = [r["dedup_key"] for r in pending
+                    if all(results.get(n) for n, _, _ in channels)]
+        if complete:
+            repo.mark_notified(self.conn, complete)
+
+        dual_fail = len(channels) > 0 and not any(results.values())
+        status = "sent" if all(results.values()) else ("dual_fail" if dual_fail else "partial")
+        return status, dual_fail, results

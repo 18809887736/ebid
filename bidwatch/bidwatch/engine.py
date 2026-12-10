@@ -116,6 +116,34 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
                      outcome.skipped_negcache, outcome.detail_fail)
 
         overall = exitcodes.worst(*codes) if codes else exitcodes.OK
+
+        # 通知阶段(FR-29/30/31,设计稿 §8):notify_enabled=false 时为灰度只记录不发信
+        mail_status = None
+        today = datetime.now().strftime("%Y-%m-%d")
+        if config.notify_enabled:
+            from .notify.desktop import notify as desktop_notify
+            from .notify.digest import build_daily_report
+            from .notify.mailer import Mailer
+            from .notify.spool import write_spool
+            mailer = Mailer(config, conn)
+            extra_html = extra_text = ""
+            report_due = repo.kv_get(conn, "last_report_date") != today
+            if report_due:
+                extra_html, extra_text = build_daily_report(conn, today)
+            mail_status, dual_fail, channel_results = mailer.send_pending(
+                extra_html=extra_html, extra_text=extra_text,
+                subject_suffix=" + 日报" if report_due else "")
+            if mail_status == "sent" and report_due:
+                repo.kv_set(conn, "last_report_date", today)
+            if dual_fail:
+                write_spool(repo.get_pending(conn), channel_results)
+                desktop_notify("bidwatch 邮件双通道失败", "待发公告已落盘,恢复后自动补发")
+                overall = exitcodes.worst(overall, exitcodes.MAIL)
+            log.info("邮件阶段: %s (%s)", mail_status, channel_results)
+        else:
+            n_pending = len(repo.get_pending(conn))
+            log.info("[灰度] notify.enabled=false,只记录不发信(待发 %d 条)", n_pending)
+
         if first_run:
             # FR-35:基线完成标记 + 激活摘要(邮件在 P2;此处先落日志)
             total = sum(o.matched for o in outcomes)
@@ -135,7 +163,7 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
         summary = {o.key: {"status": o.status, "scanned": o.scanned, "matched": o.matched,
                            "new": o.new, "error": o.error} for o in outcomes}
         repo.finish_run(conn, run_id, overall, new_hits=sum(o.new for o in outcomes),
-                        mail_status=None, sites_summary=summary)
+                        mail_status=mail_status, sites_summary=summary)
         log.info("==== 一轮结束 exit=%s new=%s ====", overall, sum(o.new for o in outcomes))
         conn.close()
         return overall
