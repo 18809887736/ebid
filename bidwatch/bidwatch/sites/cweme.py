@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import AsyncIterator
 
@@ -25,6 +26,14 @@ _LIST_URL = f"{_BASE}/cweme-index/webpage/jsp/zbggList.jsp"
 _API_URL = f"{_BASE}/cweme-index/indexController/getList"
 _CATEGORIES = {"招标公告": "0", "变更公告": "1", "非招标公告": "4"}
 _LIMIT = 30
+
+
+def parse_list_json(text: str) -> list[dict]:
+    """getList 响应 → 公告行 dict 列表(供 scrape_list 与标定共用)。解析失败返回空列表。"""
+    try:
+        return (json.loads(text) or {}).get("data") or []
+    except (json.JSONDecodeError, ValueError):
+        return []
 
 
 @register
@@ -61,7 +70,7 @@ class CwemeAdapter(SiteAdapter):
                     if resp.status_code != 200:
                         log.warning("%s 接口 HTTP %s", notice_type, resp.status_code)
                         break
-                    items = (resp.json() or {}).get("data") or []
+                    items = parse_list_json(resp.text)
                 except Exception as e:
                     log.warning("%s 第 %d 页接口失败: %s", notice_type, page_no, e)
                     break

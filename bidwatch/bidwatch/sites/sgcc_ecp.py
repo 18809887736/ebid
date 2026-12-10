@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import AsyncIterator
 
@@ -23,22 +24,27 @@ LIST_URL = f"{_BASE}/ecp2.0/portal/#/list/list-spe/2018032600289606_1_2018032700
 
 
 def extract_rows(captured_jsons: list) -> list[dict]:
-    """从拦截到的响应 JSON 里提取公告行(03 §7:resultValue 或 data 下的 noteList/rows)。"""
+    """从拦截到的响应 JSON 里提取公告行。
+
+    实测形态(2026-12-10 夹具):data.noteList / data.rows / resultValue.noteList / resultValue.rows,
+    以及 getList 响应的 resultValue.list(03 文档旧口径没有这一形态)。
+    """
     rows: list[dict] = []
     for j in captured_jsons:
         if not isinstance(j, dict):
             continue
-        containers: list = []
+        candidates: list = []
         data = j.get("data")
         rv = j.get("resultValue")
         if isinstance(data, dict):
-            containers += [data.get("noteList"), data.get("rows")]
+            candidates += [data.get("noteList"), data.get("rows")]
         if isinstance(rv, dict):
+            candidates.append(rv.get("list"))   # 2026-12-10 实测:getList/1 响应的真实形态
             inner = rv.get("data")
             if isinstance(inner, dict):
-                containers += [inner.get("noteList"), inner.get("rows")]
-            containers += [rv.get("noteList"), rv.get("rows")]
-        for c in containers:
+                candidates += [inner.get("noteList"), inner.get("rows")]
+            candidates += [rv.get("noteList"), rv.get("rows")]
+        for c in candidates:
             if isinstance(c, list):
                 rows.extend(x for x in c if isinstance(x, dict))
     seen, out = set(), []
@@ -50,6 +56,15 @@ def extract_rows(captured_jsons: list) -> list[dict]:
         seen.add(rid)
         out.append(r)
     return out
+
+
+def extract_rows_text(text: str) -> list[dict]:
+    """extract_rows 的文本入口(标定 selftest 夹具是原始响应文本)。"""
+    try:
+        j = json.loads(text) if isinstance(text, str) else text
+    except (json.JSONDecodeError, ValueError):
+        return []
+    return extract_rows([j]) if j else []
 
 
 def detail_url(row: dict) -> str | None:

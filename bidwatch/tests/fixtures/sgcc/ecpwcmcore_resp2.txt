@@ -1,0 +1,1 @@
+{"successful":true,"resultValue":{"baseIsc":"true","IscRegisterUrl":"https://www.ecpgsc.com/#/homePage/userRegister"},"resultHint":"","errorPage":"","type":""}

@@ -50,12 +50,11 @@ def main(argv: list[str] | None = None) -> int:
 
     p_v = sub.add_parser("vocab", help="词库对最近公告预演匹配(OPS-11/Q-11)")
     p_v.add_argument("--days", type=int, default=7)
-    p_slot.add_argument("--slot", help="槽位标识;与 config.yaml 的 runs 顺序对应")
 
-    for name, help_text in [
-        ("selftest", "标定回归(SITE-G5,P4)"),
-    ]:
-        sub.add_parser(name, help=help_text)
+    p_st = sub.add_parser("selftest", help="标定回归(SITE-G5;夹具默认,--live 真站)")
+    p_st.add_argument("--site", required=True)
+    p_st.add_argument("--live", action="store_true")
+    p_slot.add_argument("--slot", help="槽位标识;与 config.yaml 的 runs 顺序对应")
 
     args = parser.parse_args(argv)
 
@@ -141,6 +140,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "vocab":
         from .history import preview_vocab
         return preview_vocab(days=args.days)
+
+    if args.cmd == "selftest":
+        from .selftest import run_selftest
+        return run_selftest(args.site, live=args.live)
 
     if args.cmd == "mail-test":
         return _mail_test()

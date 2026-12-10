@@ -1,0 +1,1 @@
+{"successful":true,"resultValue":{"loadQwjsList":[{"firstPageMenuId":2018032700290425,"menuName":"资格预审公告"},{"firstPageMenuId":2018032700291334,"menuName":"招标公告及投标邀请书"},{"firstPageMenuId":2018032900295987,"menuName":"采购公告"},{"firstPageMenuId":2018052500910172,"menuName":"竞价公告"}]},"resultHint":"","errorPage":"","type":""}

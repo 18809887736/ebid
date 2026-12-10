@@ -1,0 +1,17 @@
+{
+  "fixture_checks": [
+    {
+      "file": "ecpwcmcore_noteList.json",
+      "parser": "extract_rows_text",
+      "min_items": 15
+    },
+    {
+      "file": "ecpwcmcore_getList1.json",
+      "parser": "extract_rows_text",
+      "min_items": 0
+    }
+  ],
+  "live": {
+    "min_items": 10
+  }
+}

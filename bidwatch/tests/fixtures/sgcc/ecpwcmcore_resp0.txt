@@ -1,0 +1,1 @@
+{"successful":true,"resultValue":{"shoppingUrl":"http://b.esgcc.com.cn","isopen":true,"zszyUrl":"https://sgccrtp.com.cn","innerFlag":false,"zbzzUrl":"https://sgccetp.com.cn","kshzqUrl":"https://ecp.sgcc.com.cn/ecp2.0/shop/#/instance"},"resultHint":"","errorPage":"","type":""}

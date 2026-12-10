@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import AsyncIterator
 
@@ -18,6 +19,15 @@ from .registry import register
 log = logging.getLogger("bidwatch.sites.cdt_portal")
 
 _BASE = "https://www.cdt-ec.com"
+
+
+def parse_rows_json(text: str) -> list[dict]:
+    """ego 桥 rows JSON 文件 → 行 dict 列表(供标定 selftest 共用)。"""
+    try:
+        rows = json.loads(text) if text else []
+    except json.JSONDecodeError:
+        return []
+    return [r for r in rows if isinstance(r, dict)]
 
 
 @register

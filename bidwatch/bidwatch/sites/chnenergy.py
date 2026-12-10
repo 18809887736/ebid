@@ -24,6 +24,15 @@ _ROW_RE = re.compile(
     r'[^>]*title="(?P<title>[^"]+)"'
 )
 _TAG_RE = re.compile(r"<[^>]+>")
+
+
+def parse_rows(html: str) -> list[tuple[str, str, str, str]]:
+    """(title, native_id, pub_date, href) — 供 scrape_list 与标定(selftest)共用。"""
+    out = []
+    for m in _ROW_RE.finditer(html or ""):
+        pub = datetime.strptime(m.group("date"), "%Y%m%d").strftime("%Y-%m-%d")
+        out.append((m.group("title").strip(), m.group("nid"), pub, m.group("href")))
+    return out
 _BASE = "http://www.chnenergybidding.com.cn"
 
 
@@ -49,15 +58,14 @@ class ChnenergyAdapter(SiteAdapter):
                 except Exception as e:
                     log.warning("%s 列表页请求失败(%s): %s", notice_type, page_url, e)
                     break
-                rows = _ROW_RE.finditer(resp.text)
+                rows = parse_rows(resp.text)
                 count = 0
-                for m in rows:
-                    pub_date = datetime.strptime(m.group("date"), "%Y%m%d").strftime("%Y-%m-%d")
+                for title, nid, pub, href in rows:
                     # FR-12:跨度过滤在引擎统一做,这里只产出
                     yield NoticeItem(
                         site=self.meta.name, notice_type=notice_type,
-                        native_id=m.group("nid"), title=m.group("title").strip(),
-                        url=_BASE + m.group("href"), pub_date=pub_date,
+                        native_id=nid, title=title,
+                        url=_BASE + href, pub_date=pub,
                     )
                     count += 1
                 log.info("%s 第 %d 页: %d 条(%s)", notice_type, page_no, count, page_url)

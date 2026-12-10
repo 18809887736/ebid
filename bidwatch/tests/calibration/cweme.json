@@ -1,0 +1,12 @@
+{
+  "fixture_checks": [
+    {
+      "file": "getList_mt0_p1.json",
+      "parser": "parse_list_json",
+      "min_items": 20
+    }
+  ],
+  "live": {
+    "min_items": 20
+  }
+}

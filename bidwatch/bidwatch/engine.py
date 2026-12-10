@@ -54,6 +54,7 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
     """执行一轮,返回退出码(FR-40)。site/kw/from_date 为手动轮选项(FR-07)。"""
     log = setup_logging()
     paths.ensure_runtime_dirs()
+    registry.auto_discover()
 
     if config is None:
         try:

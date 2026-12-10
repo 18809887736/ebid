@@ -14,14 +14,19 @@ _BLOCKED_SIGNS = [
     "访问频繁", "过于频繁", "请求过于频繁", "访问被拒绝", "请求已被阻断", "access denied", "403 forbidden",
     "人机验证", "安全验证", "滑动验证", "访问验证", "请按住滑块", "请完成验证", "请输入验证码",
     "非法请求", "纳入黑名单", "不允许访问本网站", "verify you are human", "just a moment",
-    "checking your browser",
+    "checking your browser", "_$luasec",   # 瑞数动态保护 bootstrap 标志(2026-12-10 华电实测样本)
 ]
 
 
 def classify_page(title: str, text: str, url: str = "") -> tuple[str, str] | None:
-    """对已渲染页面文本做分类(SITE-G7)。text 为去脚本后的可见文本,调用方保证。"""
+    """对已渲染页面文本做分类(SITE-G7)。text 为去脚本后的可见文本,调用方保证。
+
+    例外:_$luasec 是瑞数动态保护 bootstrap 的独有标志,原始源码里出现即 blocked(无论长度)。
+    """
     title = (title or "").strip()
     low = (text or "").lower()
+    if "_$luasec" in low:
+        return "blocked", "瑞数动态保护 bootstrap,未通过挑战"
     if title in ("401", "403", "405", "429"):
         return "blocked", f"站点返回访问限制页(HTTP {title}),未取得公告"
     if any(s in (title or "").lower() for s in _BLOCKED_SIGNS) or (

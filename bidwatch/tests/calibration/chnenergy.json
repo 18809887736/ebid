@@ -1,0 +1,12 @@
+{
+  "fixture_checks": [
+    {
+      "file": "moreinfo_001002_p1.html",
+      "parser": "parse_rows",
+      "min_items": 25
+    }
+  ],
+  "live": {
+    "min_items": 50
+  }
+}

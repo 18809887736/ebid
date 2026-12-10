@@ -1,0 +1,30 @@
+{
+  "fixture_checks": [
+    {
+      "file": "frame_zxzbggJT.html",
+      "parser": "parse_list_rows",
+      "min_items": 5,
+      "expect_native_ids": [
+        "zhaobiaogg/2026/12/10/zhaobiaogg_3952361_40926.html"
+      ]
+    },
+    {
+      "file": "frame_cgjtxm.html",
+      "parser": "parse_list_rows",
+      "min_items": 5
+    },
+    {
+      "file": "frame_zxcgxx.html",
+      "parser": "parse_list_rows",
+      "min_items": 5
+    },
+    {
+      "file": "detail_zhaobiaogg_3952361.html",
+      "parser": "detail_deadline",
+      "expect_value": "2026-12-31 09:00"
+    }
+  ],
+  "live": {
+    "min_items": 10
+  }
+}

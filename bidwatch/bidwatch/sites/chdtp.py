@@ -72,10 +72,16 @@ def parse_list_rows(html: str) -> list[tuple[str, str, str]]:
 
 
 def detail_deadline(body: str | None) -> str | None:
-    """详情正文里的截止时间(DATA-25):递交/报价/投标/报名截止。"""
+    """详情正文里的截止时间(DATA-25):递交/报价/投标/报名截止。
+
+    原始 HTML 里标签名与数值常被 span 隔开——先去标签/还原实体再匹配。
+    """
     if not body:
         return None
-    m = _RE_DEADLINE.search(body)
+    import html as _html
+    text = _html.unescape(_TAG_RE.sub(" ", body))
+    text = re.sub(r"\s+", " ", text)
+    m = _RE_DEADLINE.search(text)
     return m.group(2) if m else None
 
 
