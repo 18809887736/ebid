@@ -1,0 +1,202 @@
+"""六表 DAO。P0 覆盖引擎/看门狗所需的最小集合,P1~P3 在此扩充,签名保持稳定。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import uuid
+from datetime import datetime
+
+
+def now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def make_dedup_key(site: str, notice_type: str, native_id: str | None,
+                   title: str = "", pub_date: str = "") -> str:
+    """DATA-04:站点+类型+站点内 ID;无 ID 用 sha256(规范标题+发布日期)。"""
+    if native_id:
+        return f"{site}|{notice_type}|{native_id}"
+    normalized = "".join(str(title).split()) + "|" + str(pub_date or "")
+    return f"{site}|{notice_type}|sha256:{hashlib.sha256(normalized.encode()).hexdigest()[:16]}"
+
+
+# ---------- notices ----------
+
+def notice_exists(conn: sqlite3.Connection, dedup_key: str) -> bool:
+    return conn.execute("SELECT 1 FROM notices WHERE dedup_key=?", (dedup_key,)).fetchone() is not None
+
+
+def save_notice(conn: sqlite3.Connection, *, site: str, notice_type: str, native_id: str | None,
+                title: str, url: str, pub_date: str | None = None, deadline: str | None = None,
+                purchaser: str | None = None, search_hit: bool = False,
+                matched_by: str | None = None, status: str = "pending", content: str | None = None) -> str:
+    key = make_dedup_key(site, notice_type, native_id, title, pub_date or "")
+    conn.execute(
+        """INSERT OR IGNORE INTO notices
+           (dedup_key, site, notice_type, native_id, title, url, pub_date, deadline,
+            purchaser, search_hit, matched_by, status, content)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (key, site, notice_type, native_id, title, url, pub_date, deadline,
+         purchaser, int(search_hit), matched_by, status, content),
+    )
+    conn.commit()
+    return key
+
+
+def notice_deadline(conn: sqlite3.Connection, dedup_key: str) -> str | None:
+    row = conn.execute("SELECT deadline FROM notices WHERE dedup_key=?", (dedup_key,)).fetchone()
+    return row[0] if row else None
+
+
+def requeue_for_deadline_change(conn: sqlite3.Connection, dedup_key: str, new_deadline: str) -> None:
+    """DATA-11:已通知公告截止时间变化 → 回到 pending 并标注。"""
+    conn.execute(
+        "UPDATE notices SET status='pending', deadline=?, deadline_flag=1, notified_at=NULL WHERE dedup_key=?",
+        (new_deadline, dedup_key),
+    )
+    conn.commit()
+
+
+def get_pending(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute("SELECT * FROM notices WHERE status='pending' ORDER BY first_seen").fetchall()
+
+
+def mark_notified(conn: sqlite3.Connection, dedup_keys: list[str]) -> None:
+    conn.executemany(
+        "UPDATE notices SET status='notified', notified_at=? WHERE dedup_key=?",
+        [(now(), k) for k in dedup_keys],
+    )
+    conn.commit()
+
+
+def count_all(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT COUNT(*) FROM notices").fetchone()[0]
+
+
+# ---------- deliveries(DATA-24) ----------
+
+def _recipient_hash(recipient: str) -> str:
+    return hashlib.sha256(recipient.strip().encode()).hexdigest()
+
+
+def delivered_keys(conn: sqlite3.Connection, channel: str, recipient: str) -> set[str]:
+    rows = conn.execute(
+        """SELECT d.dedup_key FROM deliveries d JOIN notices n ON n.dedup_key = d.dedup_key
+           WHERE d.channel=? AND d.recipient_hash=? AND d.success=1 AND n.status='pending'""",
+        (channel, _recipient_hash(recipient)),
+    ).fetchall()
+    return {r[0] for r in rows}
+
+
+def record_delivery(conn: sqlite3.Connection, dedup_keys: list[str], channel: str,
+                    recipient: str, success: bool) -> None:
+    rh = _recipient_hash(recipient)
+    conn.executemany(
+        """INSERT INTO deliveries (dedup_key, channel, recipient_hash, success, attempts, updated_at)
+           VALUES (?,?,?,?,1,?)
+           ON CONFLICT(dedup_key, channel, recipient_hash) DO UPDATE SET
+             success = MAX(deliveries.success, excluded.success),
+             attempts = deliveries.attempts + 1,
+             updated_at = excluded.updated_at""",
+        [(k, channel, rh, int(success), now()) for k in dedup_keys],
+    )
+    conn.commit()
+
+
+# ---------- runs(FR-39) ----------
+
+def start_run(conn: sqlite3.Connection, trigger: str, slot: str | None, version: str) -> str:
+    run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+    conn.execute(
+        "INSERT INTO runs (run_id, trigger, slot, started_at, version) VALUES (?,?,?,?,?)",
+        (run_id, trigger, slot, now(), version),
+    )
+    conn.commit()
+    return run_id
+
+
+def finish_run(conn: sqlite3.Connection, run_id: str, exit_code: int, new_hits: int = 0,
+               mail_status: str | None = None, sites_summary: dict | None = None) -> None:
+    conn.execute(
+        "UPDATE runs SET finished_at=?, exit_code=?, new_hits=?, mail_status=?, sites_json=? WHERE run_id=?",
+        (now(), exit_code, new_hits, mail_status,
+         json.dumps(sites_summary, ensure_ascii=False) if sites_summary else None, run_id),
+    )
+    conn.commit()
+
+
+def last_ok_run(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM runs WHERE exit_code=0 ORDER BY started_at DESC LIMIT 1"
+    ).fetchone()
+
+
+# ---------- slots(FR-02/DATA-15) ----------
+
+def slot_done(conn: sqlite3.Connection, day: str, slot: str) -> bool:
+    return conn.execute("SELECT 1 FROM slots WHERE day=? AND slot=?", (day, slot)).fetchone() is not None
+
+
+def mark_slot_done(conn: sqlite3.Connection, day: str, slot: str, run_id: str) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO slots (day, slot, done_at, run_id) VALUES (?,?,?,?)",
+        (day, slot, now(), run_id),
+    )
+    conn.commit()
+
+
+# ---------- negcache(FR-21/22) ----------
+
+def negcache_add(conn: sqlite3.Connection, site: str, native_id: str, reason: str) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO negcache (site, native_id, tried_at, reason) VALUES (?,?,?,?)",
+        (site, native_id, now(), reason),
+    )
+    conn.commit()
+
+
+def negcache_has(conn: sqlite3.Connection, site: str, native_id: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM negcache WHERE site=? AND native_id=?", (site, native_id)
+    ).fetchone() is not None
+
+
+# ---------- site_health(DATA-17) ----------
+
+def health_get(conn: sqlite3.Connection, site: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM site_health WHERE site=?", (site,)).fetchone()
+
+
+def health_update(conn: sqlite3.Connection, site: str, *, ok: bool, status: str | None = None) -> None:
+    cur = health_get(conn, site)
+    if ok:
+        consec, last_ok = 0, now()
+    else:
+        consec = (cur["consec_fail"] if cur else 0) + 1
+        last_ok = cur["last_ok_at"] if cur else None
+    if cur:
+        conn.execute(
+            "UPDATE site_health SET consec_fail=?, last_ok_at=?, last_alert_kind=? WHERE site=?",
+            (consec, last_ok, status, site),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO site_health (site, consec_fail, last_ok_at, last_alert_kind) VALUES (?,?,?,?)",
+            (site, consec, last_ok, status),
+        )
+    conn.commit()
+
+
+# ---------- kv ----------
+
+def kv_get(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def kv_set(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute("INSERT INTO kv (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                 (key, value))
+    conn.commit()

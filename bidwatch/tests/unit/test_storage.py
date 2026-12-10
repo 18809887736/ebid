@@ -1,0 +1,101 @@
+"""P0 存储层测试:schema、notices 去重、deliveries 台账、slots、negcache、备份。"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from bidwatch.storage import backup, db, repo
+
+
+@pytest.fixture()
+def conn(tmp_path: Path) -> sqlite3.Connection:
+    c = db.connect(tmp_path / "test.db")
+    db.init_schema(c)
+    yield c
+    c.close()
+
+
+def test_schema_six_tables(conn):
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"notices", "deliveries", "runs", "site_runs", "slots", "negcache",
+            "site_health", "kv"} <= names
+
+
+def test_notice_dedup_native_id(conn):
+    k = repo.save_notice(conn, site="chnenergy", notice_type="招标公告", native_id="abc",
+                         title="某 AVC 招标公告", url="http://x/1.html", deadline="2026-12-31",
+                         matched_by="AVC|标题")
+    assert k == "chnenergy|招标公告|abc"
+    assert repo.notice_exists(conn, k)
+    # 同键再存:不产生新行
+    repo.save_notice(conn, site="chnenergy", notice_type="招标公告", native_id="abc",
+                     title="某 AVC 招标公告", url="http://x/1.html")
+    assert conn.execute("SELECT COUNT(*) FROM notices").fetchone()[0] == 1
+
+
+def test_notice_dedup_fallback_hash_when_no_native_id(conn):
+    a = repo.make_dedup_key("cweme", "招标公告", None, "  某 AVC 公告 ", "2026-12-10")
+    b = repo.make_dedup_key("cweme", "招标公告", None, "某AVC公告", "2026-12-10")
+    assert a == b  # 规范标题(去空白)相同 → 同键
+
+
+def test_deadline_change_requeue(conn):
+    k = repo.save_notice(conn, site="cweme", notice_type="招标公告", native_id="d1",
+                         title="AVC 公告", url="http://x/2.html", deadline="2026-12-20")
+    repo.mark_notified(conn, [k])
+    assert conn.execute("SELECT status FROM notices WHERE dedup_key=?", (k,)).fetchone()[0] == "notified"
+    repo.requeue_for_deadline_change(conn, k, "2026-12-25")
+    row = conn.execute("SELECT status, deadline, deadline_flag FROM notices WHERE dedup_key=?", (k,)).fetchone()
+    assert row[0] == "pending" and row[1] == "2026-12-25" and row[2] == 1
+    assert len(repo.get_pending(conn)) == 1
+
+
+def test_deliveries_ledger_per_channel(conn):
+    k = repo.save_notice(conn, site="cweme", notice_type="招标公告", native_id="m1",
+                         title="AVC 公告二", url="http://x/3.html")
+    repo.record_delivery(conn, [k], "smtp_primary", "me@example.com", success=True)
+    repo.record_delivery(conn, [k], "smtp_secondary", "me@example.com", success=False)
+    assert repo.delivered_keys(conn, "smtp_primary", "me@example.com") == {k}
+    assert repo.delivered_keys(conn, "smtp_secondary", "me@example.com") == set()
+    # 重试成功后:两渠道都绿;attempts 累加
+    repo.record_delivery(conn, [k], "smtp_secondary", "me@example.com", success=True)
+    row = conn.execute("SELECT success, attempts FROM deliveries WHERE channel='smtp_secondary'").fetchone()
+    assert row[0] == 1 and row[1] == 2
+
+
+def test_slots_and_runs(conn):
+    rid = repo.start_run(conn, trigger="scheduled", slot="morning", version="0.1.0")
+    assert not repo.slot_done(conn, "2026-12-10", "morning")
+    repo.finish_run(conn, rid, exit_code=0, new_hits=3, mail_status="sent")
+    repo.mark_slot_done(conn, "2026-12-10", "morning", rid)
+    assert repo.slot_done(conn, "2026-12-10", "morning")
+    last = repo.last_ok_run(conn)
+    assert last["run_id"] == rid and last["exit_code"] == 0
+
+
+def test_negcache_and_health(conn):
+    repo.negcache_add(conn, "sgcc", "n1", "正文已取未命中")
+    assert repo.negcache_has(conn, "sgcc", "n1")
+    repo.health_update(conn, "sgcc", ok=False, status="blocked")
+    repo.health_update(conn, "sgcc", ok=False, status="blocked")
+    assert repo.health_get(conn, "sgcc")["consec_fail"] == 2
+    repo.health_update(conn, "sgcc", ok=True)
+    assert repo.health_get(conn, "sgcc")["consec_fail"] == 0
+
+
+def test_backup_daily_and_prune(conn, tmp_path: Path):
+    bdir = tmp_path / "backup"
+    p1 = backup.backup_daily(conn, tmp_path / "test.db", bdir, keep=2)
+    assert p1 is not None and p1.exists()
+    assert backup.backup_daily(conn, tmp_path / "test.db", bdir) is None  # 当日第二查跳过
+    # 造旧文件验证 prune
+    old = bdir / "bidwatch-2020-01-01.db"
+    old.write_bytes(b"x")
+    for i in range(3):
+        (bdir / f"bidwatch-2026-12-0{i + 1}.db").write_bytes(b"x")
+    backup._prune(bdir, keep=2)
+    names = sorted(p.name for p in bdir.iterdir())
+    assert len(names) == 2 and "bidwatch-2020-01-01.db" not in names

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bidwatch"
+version = "0.1.0"
+description = "电力 AVC/AGC 招标公告监控(单机 Windows 本机版,见 docs/design/架构设计.md)"
+requires-python = ">=3.12"
+dependencies = [
+    "PyYAML>=6.0",
+    "playwright>=1.48",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+include = ["bidwatch*"]

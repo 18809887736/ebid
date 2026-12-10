@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS notices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  dedup_key TEXT UNIQUE NOT NULL,
+  site TEXT NOT NULL,
+  notice_type TEXT NOT NULL,
+  native_id TEXT,
+  title TEXT NOT NULL,
+  url TEXT NOT NULL,
+  pub_date TEXT,
+  deadline TEXT,
+  purchaser TEXT,
+  search_hit INTEGER DEFAULT 0,
+  matched_by TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',   -- pending | notified | baselined
+  deadline_flag INTEGER DEFAULT 0,
+  first_seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  notified_at TEXT,
+  content TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_notices_status ON notices(status);
+
+CREATE TABLE IF NOT EXISTS deliveries (
+  dedup_key TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  recipient_hash TEXT NOT NULL,
+  success INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (dedup_key, channel, recipient_hash)
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+  run_id TEXT PRIMARY KEY,
+  trigger TEXT NOT NULL,            -- scheduled | manual | watchdog
+  slot TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  exit_code INTEGER,
+  new_hits INTEGER DEFAULT 0,
+  mail_status TEXT,
+  version TEXT,
+  sites_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS site_runs (
+  run_id TEXT NOT NULL,
+  site TEXT NOT NULL,
+  ok INTEGER NOT NULL,
+  scanned INTEGER DEFAULT 0,
+  matched INTEGER DEFAULT 0,
+  new INTEGER DEFAULT 0,
+  status TEXT,                      -- ok | blocked | error | empty | partial
+  error TEXT,
+  window_start TEXT,
+  pages INTEGER,
+  PRIMARY KEY (run_id, site)
+);
+
+CREATE TABLE IF NOT EXISTS slots (
+  day TEXT NOT NULL,
+  slot TEXT NOT NULL,
+  done_at TEXT,
+  run_id TEXT,
+  PRIMARY KEY (day, slot)
+);
+
+CREATE TABLE IF NOT EXISTS negcache (
+  site TEXT NOT NULL,
+  native_id TEXT NOT NULL,
+  tried_at TEXT NOT NULL,
+  reason TEXT,
+  PRIMARY KEY (site, native_id)
+);
+
+CREATE TABLE IF NOT EXISTS site_health (
+  site TEXT PRIMARY KEY,
+  consec_fail INTEGER DEFAULT 0,
+  last_ok_at TEXT,
+  last_alert_at TEXT,
+  last_alert_kind TEXT,
+  window_start TEXT
+);
+
+CREATE TABLE IF NOT EXISTS kv (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+"""
+
+
+def connect(db_path: Path) -> sqlite3.Connection:
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path, timeout=30)
+    conn.row_factory = sqlite3.Row  # 列名取值(watchdog/repo 依赖)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def init_schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(_SCHEMA)
+    conn.commit()
