@@ -1,58 +1,117 @@
-"""自检命令(OPS-05,设计稿 §11)。P0:依赖、配置、红线断言、运行时可写;ego/调度一致性在 P3。"""
+"""自检命令(OPS-05,设计稿 §11)。P3 全量:依赖、配置红线、任务计划一致性(RR-04)、
+ego 可执行与链接(P-12/RR-11)、凭据在位、库完整性、磁盘;--ego-smoke 真开浏览器冒烟。"""
 
 from __future__ import annotations
 
-import logging
 import sqlite3
 import sys
+from pathlib import Path
 
-from . import __version__, exitcodes, paths
-from .config import find_credential_violations, load_config, ConfigError
+from . import __version__, exitcodes, paths, secrets
+from .config import ConfigError, find_credential_violations, load_config
 
-log = logging.getLogger("bidwatch.doctor")
+DISK_MIN_GB = 2.0
 
 
 def run_doctor(ego_smoke: bool = False) -> int:
-    checks: list[tuple[str, bool, str]] = []
+    checks: list[tuple[str, str, str]] = []   # (PASS/FAIL/WARN, name, detail)
+    raw_cfg = {}
 
-    checks.append(("Python 版本", sys.version_info >= (3, 12),
+    checks.append(("PASS" if sys.version_info >= (3, 12) else "FAIL", "Python 版本",
                    sys.version.split()[0] + ("" if sys.version_info >= (3, 12) else "(需 >=3.12)")))
 
     try:
         import yaml  # noqa: F401
-        checks.append(("PyYAML", True, "已安装"))
+        checks.append(("PASS", "PyYAML", "已安装"))
     except ImportError:
-        checks.append(("PyYAML", False, "未安装(pip install pyyaml)"))
+        checks.append(("FAIL", "PyYAML", "未安装(pip install pyyaml)"))
 
     try:
+        from playwright.async_api import async_playwright  # noqa: F401
+        checks.append(("PASS", "Playwright", "已安装"))
+    except ImportError:
+        checks.append(("FAIL", "Playwright", "未安装(pip install playwright)"))
+
+    cfg = None
+    try:
         cfg = load_config(paths.CONFIG_PATH)
-        checks.append(("配置加载", True, f"{len(cfg.sites)} 个站点,{len(cfg.enabled_sites())} 个启用"))
-        violations = find_credential_violations(cfg.raw)
-        checks.append(("红线:配置无凭据", not violations,
-                       "通过" if not violations else f"发现疑似凭据字段: {', '.join(violations)}"))
+        raw_cfg = cfg.raw
+        checks.append(("PASS", "配置加载", f"{len(cfg.sites)} 个站点,{len(cfg.enabled_sites())} 个启用"))
+        violations = find_credential_violations(raw_cfg)
+        checks.append(("PASS" if not violations else "FAIL", "红线:配置无凭据",
+                       "通过" if not violations else f"疑似凭据字段: {', '.join(violations)}"))
     except ConfigError as e:
-        checks.append(("配置加载", False, str(e)))
-        violations = True
-        cfg = None
+        checks.append(("FAIL", "配置加载", str(e)))
+
+    # 凭据在位(RR-05 前置)
+    for name in ("smtp_primary", "smtp_secondary"):
+        has = secrets.load_password(name) is not None
+        checks.append(("PASS" if has else "WARN", f"凭据 {name}",
+                       "已存(DPAPI)" if has else "未配置——auth set " + name))
 
     try:
         paths.ensure_runtime_dirs()
         with sqlite3.connect(paths.DB_PATH) as conn:
-            conn.execute("SELECT 1")
-        checks.append(("runtime 可写/库可开", True, str(paths.DB_PATH)))
+            conn.execute("PRAGMA integrity_check").fetchone()
+        checks.append(("PASS", "runtime/库", str(paths.DB_PATH)))
     except Exception as e:
-        checks.append(("runtime 可写/库可开", False, str(e)))
+        checks.append(("FAIL", "runtime/库", str(e)))
 
-    # TODO(P3): ego-browser 可执行性与 active_version_dir 链接(P-12)、任务计划一致性(RR-04)、
-    #           凭据在位(keyring)、磁盘余量、时钟偏移、--ego-smoke 真开浏览器冒烟。
+    # 磁盘
+    try:
+        import shutil
+        free_gb = shutil.disk_usage("C:").free / 1024 ** 3
+        checks.append(("PASS" if free_gb >= DISK_MIN_GB else "FAIL", "磁盘余量",
+                       f"C: {free_gb:.1f} GB"))
+    except Exception as e:
+        checks.append(("WARN", "磁盘余量", str(e)))
 
-    ok = True
-    print(f"bidwatch doctor v{__version__}")
-    for name, passed, detail in checks:
-        mark = "PASS" if passed else "FAIL"
-        ok = ok and passed
-        print(f"  [{mark}] {name}: {detail}")
+    # ego(P-12/RR-11)
+    ego_exe = ((raw_cfg.get("nodes") or {}).get("ego") or {}).get("exe", "ego-browser")
+    if "/" in ego_exe or "\\" in ego_exe:
+        exists = Path(ego_exe).exists()
+        checks.append(("PASS" if exists else "FAIL", "ego-browser 路径", ego_exe))
+    else:
+        import shutil as _sh
+        found = _sh.which(ego_exe)
+        checks.append(("PASS" if found else "WARN", "ego-browser PATH",
+                       found or "PATH 里找不到(P-12:active_version_dir 链接可能失效)——建议 config 填全路径"))
+    try:
+        home = Path.home() / ".local" / "share" / "ego" / "active_version_dir"
+        if home.exists():
+            checks.append(("PASS", "ego 版本链接", str(home.resolve())))
+        else:
+            checks.append(("WARN", "ego 版本链接", f"{home} 不存在(P-12 已知问题)"))
+    except Exception as e:
+        checks.append(("WARN", "ego 版本链接", str(e)))
+
+    # 任务计划一致性(RR-04)
+    try:
+        from .schedule import verify_tasks
+        ok, lines = verify_tasks()
+        if ok:
+            checks.append(("PASS", "任务计划", "; ".join(lines)))
+        elif any("未注册" in ln for ln in lines):
+            checks.append(("WARN", "任务计划", "; ".join(lines) + "(上线日 install-tasks --apply,§14)"))
+        else:
+            checks.append(("FAIL", "任务计划", "; ".join(lines)))
+    except Exception as e:
+        checks.append(("WARN", "任务计划", f"检查异常: {e}"))
+
     if ego_smoke:
-        print("  [SKIP] ego 冒烟:P3 实现")
-    print("结论:", "全部通过" if ok else "存在 FAIL 项")
-    return exitcodes.OK if ok else exitcodes.ALERT
+        try:
+            from .nodes import ego
+            exe = ego_exe if ("/" in ego_exe or "\\" in ego_exe) else "ego-browser"
+            r = ego.run_task("cdt_portal", ["AVC"], exe=exe, timeout_s=180)
+            checks.append(("PASS" if r.ok else "FAIL", "ego 冒烟(U1)",
+                           f"{len(r.rows)} 条" if r.ok else (r.error or "失败")))
+        except Exception as e:
+            checks.append(("FAIL", "ego 冒烟(U1)", str(e)))
+
+    n_fail = sum(1 for s, _, _ in checks if s == "FAIL")
+    n_warn = sum(1 for s, _, _ in checks if s == "WARN")
+    print(f"bidwatch doctor v{__version__}")
+    for s, name, detail in checks:
+        print(f"  [{s}] {name}: {detail}")
+    print(f"结论: {n_fail} FAIL / {n_warn} WARN / {len(checks) - n_fail - n_warn} PASS")
+    return exitcodes.OK if n_fail == 0 else exitcodes.ALERT

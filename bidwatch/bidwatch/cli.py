@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import __version__, exitcodes
+from . import __version__, exitcodes, paths
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -29,14 +29,30 @@ def main(argv: list[str] | None = None) -> int:
     p_auth.add_argument("auth_cmd", nargs="?", default="status", choices=["set", "status"])
     p_auth.add_argument("channel", nargs="?", default=None)
 
-    p_slot = sub.add_parser("run-scheduled", help="按 config.schedule.runs 自动判断应跑槽位(任务计划入口)")
+    p_slot = sub.add_parser("run-scheduled", help="按 config.schedule.runs 补跑当日漏掉的槽位(任务计划入口)")
+
+    p_it = sub.add_parser("install-tasks", help="注册/更新 3 个计划任务(RR-04;默认 dry-run)")
+    p_it.add_argument("--apply", action="store_true", help="真实注册(上线日执行,设计稿 §14)")
+    p_it.add_argument("--remove", action="store_true", help="移除已注册任务")
+
+    p_mg = sub.add_parser("migrate", help="导入 v2.1/v1 旧数据(Q-10;首封邮件发出前由用户过目)")
+    p_mg.add_argument("--legacy-db", default=str(paths.PACKAGE_ROOT.parent / "ebid-monitor" / "data" / "ebid.db"))
+    p_mg.add_argument("--v1-seen", default=str(paths.PACKAGE_ROOT.parent / "old" / "data" / "seen.json"))
+    p_mg.add_argument("--dry-run", action="store_true")
+
+    p_h = sub.add_parser("history", help="只读检索历史公告/导出 CSV(OPS-11)")
+    p_h.add_argument("--kw", default="")
+    p_h.add_argument("--site", default="")
+    p_h.add_argument("--status", default="", choices=["", "pending", "notified", "baselined"])
+    p_h.add_argument("--days", type=int, default=None)
+    p_h.add_argument("--limit", type=int, default=50)
+    p_h.add_argument("--export", default=None, help="导出 CSV 路径")
+
+    p_v = sub.add_parser("vocab", help="词库对最近公告预演匹配(OPS-11/Q-11)")
+    p_v.add_argument("--days", type=int, default=7)
     p_slot.add_argument("--slot", help="槽位标识;与 config.yaml 的 runs 顺序对应")
 
     for name, help_text in [
-        ("install-tasks", "注册/更新 3 个计划任务(RR-04,P3)"),
-        ("history", "只读检索历史公告/导出 CSV(OPS-11,P3)"),
-        ("vocab", "词库对最近公告预演匹配(OPS-11,P3)"),
-        ("migrate", "导入 v2.1/v1 旧数据(Q-10,P3)"),
         ("selftest", "标定回归(SITE-G5,P4)"),
     ]:
         sub.add_parser(name, help=help_text)
@@ -49,9 +65,35 @@ def main(argv: list[str] | None = None) -> int:
                          site=args.site, kw=args.kw, from_date=args.from_date)
 
     if args.cmd == "run-scheduled":
-        # P0 简化:直接等价于 run --slot;P3 结合 config.schedule.runs 判断漏跑补跑。
+        # FR-02:遍历 config.schedule.runs,当日已过触发时刻且未完成的槽位依次补跑
+        from datetime import datetime
+
+        from .config import load_config
         from .engine import run_round
-        return run_round(trigger="scheduled", slot=args.slot)
+        from .logsetup import setup_logging
+        from .storage import db, repo
+        log = setup_logging()
+        config = load_config(paths.CONFIG_PATH)
+        names = ["morning", "afternoon"]
+        now = datetime.now()
+        code = exitcodes.OK
+        conn = db.connect(paths.DB_PATH)
+        db.init_schema(conn)
+        for i, hm in enumerate(config.schedule_runs):
+            h, m = map(int, hm.split(":"))
+            slot_at = now.replace(hour=h, minute=m, second=0, microsecond=0)
+            if slot_at > now:
+                log.info("槽位 %s(%s) 未到触发时刻,跳过", hm, names[i] if i < len(names) else f"s{i + 1}")
+                continue
+            slot = names[i] if i < len(names) else f"s{i + 1}"
+            if repo.slot_done(conn, now.strftime("%Y-%m-%d"), slot):
+                log.info("槽位 %s(%s) 当日已完成", hm, slot)
+                continue
+            conn.close()
+            code = exitcodes.worst(code, run_round(trigger="scheduled", slot=slot))
+            conn = db.connect(paths.DB_PATH)
+        conn.close()
+        return code
 
     if args.cmd == "watchdog":
         from .watchdog import run_watchdog
@@ -60,6 +102,45 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "doctor":
         from .doctor import run_doctor
         return run_doctor(ego_smoke=args.ego_smoke)
+
+    if args.cmd == "install-tasks":
+        from .schedule import install_tasks, remove_tasks
+        if args.remove:
+            return remove_tasks()
+        return install_tasks(dry_run=not args.apply)
+
+    if args.cmd == "migrate":
+        from pathlib import Path as _P
+
+        from .logsetup import setup_logging
+        from .storage import db, migrate
+        setup_logging()
+        conn = db.connect(paths.DB_PATH)
+        db.init_schema(conn)
+        print(f"迁移 v2.1 待发(源: {args.legacy_db})" + ("[dry-run]" if args.dry_run else ""))
+        s1 = migrate.migrate_legacy_db(_P(args.legacy_db), conn, dry_run=args.dry_run)
+        print(f"  → 待发导入 {s1['pending']} 条(跳过已通知 {s1['skipped_notified']}、重复 {s1['skipped_dup']})")
+        print(f"迁移 v1 已见清单(源: {args.v1_seen})" + ("[dry-run]" if args.dry_run else ""))
+        s2 = migrate.migrate_v1_seen(_P(args.v1_seen), conn, dry_run=args.dry_run)
+        print(f"  → 已通知导入 {s2['notified']} 条(跳过重复 {s2['skipped_dup']})")
+        if not args.dry_run:
+            print("完成。Q-10:首封邮件发出前请先 history --status pending 过目。")
+        conn.close()
+        return exitcodes.OK
+
+    if args.cmd == "history":
+        from .history import export_csv, print_history, query_notices
+        rows = query_notices(kw=args.kw, site=args.site, status=args.status,
+                             days=args.days, limit=args.limit)
+        print_history(rows)
+        if args.export:
+            out = export_csv(rows, args.export)
+            print(f"已导出: {out}")
+        return exitcodes.OK
+
+    if args.cmd == "vocab":
+        from .history import preview_vocab
+        return preview_vocab(days=args.days)
 
     if args.cmd == "mail-test":
         return _mail_test()
