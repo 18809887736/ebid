@@ -8,33 +8,16 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
 from typing import AsyncIterator
 
 from ..nodes import ego
 from .base import NoticeItem, SiteAdapter, SiteMeta
+from .normalize import norm_time
 from .registry import register
 
 log = logging.getLogger("bidwatch.sites.cdt_portal")
 
 _BASE = "https://www.cdt-ec.com"
-
-
-def _norm_time(v) -> str | None:
-    if v in (None, "", 0):
-        return None
-    if isinstance(v, (int, float)):
-        try:
-            return datetime.fromtimestamp(v / 1000).isoformat(timespec="seconds")
-        except (ValueError, OSError, OverflowError):
-            return None
-    s = str(v).strip()
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(s, fmt).isoformat(timespec="seconds")
-        except ValueError:
-            continue
-    return s or None
 
 
 @register
@@ -65,8 +48,8 @@ class CdtPortalAdapter(SiteAdapter):
                 site=self.meta.name, notice_type="招标公告",
                 native_id=notice_id or None, title=title,
                 url=f"{_BASE}/notice/moreController/toMore?globleType=0",   # 门户无稳定详情直链,入口页 + native_id 去重
-                pub_date=(_norm_time(row.get("publish_time")) or "")[:10] or None,
-                deadline=_norm_time(row.get("deadline")),
+                pub_date=(norm_time(row.get("publish_time")) or "")[:10] or None,
+                deadline=norm_time(row.get("deadline")),
                 search_hit=True,   # FR-20:来自站内关键词搜索,放行
                 purchaser=(row.get("purchase_unit") or "").strip() or None,
                 content=None,

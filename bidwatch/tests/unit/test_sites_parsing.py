@@ -1,0 +1,70 @@
+"""P1 第二批解析测试:chdtp 列表行/直链/截止时间/正文截取、sgcc 拦截 JSON 提取(全部离线)。"""
+
+from bidwatch.sites.chdtp import detail_deadline, extract_body_text, parse_list_rows
+from bidwatch.sites.normalize import norm_date, norm_time
+from bidwatch.sites.sgcc_ecp import detail_url, extract_rows
+
+_CHDTP_HTML = """
+<table>
+<tr style="height: 33px;"><td>货物</td>
+<td><a href="javascript:toGetContent('zhaobiaogg/2026/12/10/zhaobiaogg_3952361_40926.html')"
+       title="包头东华热电有限公司2号机组循环水冷却塔内部综合治理项目招标公告">包头东华热电…项目招标公告</a></td>
+<td>[2026-12-10]</td></tr>
+<tr style="height: 33px;"><td>服务</td>
+<td><a href="javascript:gotoInfo('rmit/2026/12/09/rmit_3952305_17549.html')"
+       title="黑龙江华电齐齐哈尔热电有限公司询比采购公告">黑龙江华电齐齐哈尔…询比采购公告</a></td>
+<td>[2026-12- 9]</td></tr>
+<tr style="height: 33px;"><td><a href="javascript:toGetContentCg('HEX','某公司')" title="某公司">某公司</a></td><td>[2026-12-01]</td></tr>
+</table>
+"""
+
+
+def test_chdtp_parse_rows():
+    rows = parse_list_rows(_CHDTP_HTML)
+    assert len(rows) == 2   # toGetContentCg(招标人链接)被排除
+    title, date_str, path = rows[0]
+    assert title.startswith("包头东华热电")
+    assert path == "zhaobiaogg/2026/12/10/zhaobiaogg_3952361_40926.html"
+    assert rows[1][2].startswith("rmit/")
+
+
+def test_chdtp_deadline_and_body():
+    body = ("包头东华热电项目公告 正文 4.1 获取招标文件时间：2026-12-10 08:30到2026-12-16 17:00。 "
+            "5.1 递交截止时间：2026-12-31 09:00。 六、开标时间 关于我们 联系方式")
+    assert detail_deadline(body) == "2026-12-31 09:00"
+    assert detail_deadline("没有截止时间") is None
+    seg = extract_body_text(body)
+    assert seg.startswith("正文") is False and "开标时间" in seg and "关于我们" not in seg
+
+
+def test_normalize_paths_dates():
+    assert norm_date("20261210") == "2026-12-10"
+    assert norm_date("2026-12-9") == "2026-12-09"
+    assert norm_time(1765300000000).startswith("2025-12-")   # 毫秒时间戳
+    assert norm_time("") is None
+
+
+def test_chdtp_path_date_fallback():
+    # 配方 3:行内无日期时由 URL 路径兜底(引擎/适配器侧逻辑,这里验证正则)
+    import re
+    m = re.search(r"(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})", "zhaobiaogg/2026/12/10/x.html")
+    assert f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}" == "2026-12-10"
+
+
+def test_sgcc_extract_rows_both_shapes():
+    shape_a = {"data": {"noteList": [{"id": "1", "title": "国网某批次物资招标公告", "doctype": "doczbcg",
+                                      "firstPageMenuId": "2018060501171111", "bidEndTime": 1767138000000}]}}
+    shape_b = {"resultValue": {"data": {"rows": [{"noticeId": "2", "noticeTitle": "国网 another",
+                                                  "doctype": "doczbcg", "noticePublishTime": "2026-12-09 10:00:00"}]}}}
+    rows = extract_rows([shape_a, shape_b, {"data": {"noteList": []}}, "junk"])
+    assert len(rows) == 2
+    r0 = rows[0]
+    assert detail_url(r0) == "https://ecp.sgcc.com.cn/ecp2.0/portal/#/doc/doczbcg/1_2018060501171111"
+    assert norm_time(r0["bidEndTime"]) is not None
+    assert norm_date(shape_b["resultValue"]["data"]["rows"][0]["noticePublishTime"]) == "2026-12-09"
+
+
+def test_sgcc_dedup_and_requires_fields():
+    dup = {"data": {"noteList": [{"id": "9", "title": "t"}, {"id": "9", "title": "t"}]}}
+    assert len(extract_rows([dup])) == 1
+    assert extract_rows([{"data": {"noteList": [{"title": "no id"}]}}]) == []

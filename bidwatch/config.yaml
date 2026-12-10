@@ -60,7 +60,8 @@ notify:
 
 nodes:
   ego:
-    exe: "ego-browser"    # RR-11/P-12:doctor 检查可执行性与 active_version_dir 链接
+    # PATH 里的 ego-browser 链接仍失效(P-12),先用全路径;doctor 会持续检查
+    exe: "C:\\Program Files\\Citro Labs\\ego lite\\Application\\0.6.4.33\\ego-browser.exe"
     timeout_s: 240        # FR-14 单站超时
   local:
     headless: true

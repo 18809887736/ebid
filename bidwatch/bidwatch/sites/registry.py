@@ -30,5 +30,5 @@ def list_adapters() -> dict[str, type[SiteAdapter]]:
     return dict(_REGISTRY)
 
 
-# 各站点模块在导入时经 @register 自注册。已实现的站注册;chdtp/sgcc 系 P1 第二批实现后再加。
-from . import chnenergy, cweme, cdt_portal  # noqa: E402,F401  (底部导入完成自注册)
+# 各站点模块在导入时经 @register 自注册。
+from . import chnenergy, cweme, chdtp, sgcc_ecp, sgcc_etp, cdt_portal  # noqa: E402,F401  (底部导入完成自注册)

@@ -11,11 +11,11 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
 from typing import AsyncIterator
 
 from . import http
 from .base import NoticeItem, SiteAdapter, SiteMeta
+from .normalize import norm_date, norm_time
 from .registry import register
 
 log = logging.getLogger("bidwatch.sites.cweme")
@@ -25,29 +25,6 @@ _LIST_URL = f"{_BASE}/cweme-index/webpage/jsp/zbggList.jsp"
 _API_URL = f"{_BASE}/cweme-index/indexController/getList"
 _CATEGORIES = {"招标公告": "0", "变更公告": "1", "非招标公告": "4"}
 _LIMIT = 30
-
-
-def _norm_time(v) -> str | None:
-    """毫秒时间戳或字符串 → ISO(datetime / 日期)。"""
-    if v in (None, "", 0):
-        return None
-    if isinstance(v, (int, float)):
-        try:
-            return datetime.fromtimestamp(v / 1000).isoformat(timespec="seconds")
-        except (ValueError, OSError, OverflowError):
-            return None
-    s = str(v).strip()
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(s, fmt).isoformat(timespec="seconds")
-        except ValueError:
-            continue
-    return s or None
-
-
-def _norm_date(v) -> str | None:
-    iso = _norm_time(v)
-    return iso[:10] if iso else None
 
 
 @register
@@ -99,8 +76,8 @@ class CwemeAdapter(SiteAdapter):
                         site=self.meta.name, notice_type=notice_type,
                         native_id=gg_id, title=title,
                         url=f"{_BASE}/cweme-index/webpage/jsp/{detail_page}.jsp?id={gg_id}",
-                        pub_date=_norm_date(it.get("publish_time")),
-                        deadline=_norm_time(it.get("deadline")),   # DATA-25 一级字段
+                        pub_date=norm_date(it.get("publish_time")),
+                        deadline=norm_time(it.get("deadline")),   # DATA-25 一级字段
                         purchaser=(it.get("bid_tenderer") or "").strip() or None,
                     )
                 if len(items) < _LIMIT:

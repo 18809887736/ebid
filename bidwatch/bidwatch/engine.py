@@ -15,6 +15,7 @@ from pathlib import Path
 from . import baseline, classify, exitcodes, paths, windows
 from .config import AppConfig, ConfigError, SiteConfig, load_config
 from .lock import RoundLock
+from .logsetup import setup_logging
 from .matcher import KeywordMatcher
 from .sites import registry
 from .sites.base import NoticeItem
@@ -51,7 +52,7 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
               site: str | None = None, kw: list[str] | None = None, from_date: str | None = None,
               config: AppConfig | None = None) -> int:
     """执行一轮,返回退出码(FR-40)。site/kw/from_date 为手动轮选项(FR-07)。"""
-    log = logging.getLogger("bidwatch.engine")
+    log = setup_logging()
     paths.ensure_runtime_dirs()
 
     if config is None:
@@ -226,26 +227,32 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
             result = MatchResult(matched=True, matched_by="搜索命中")
         if result.excluded_by:
             continue   # 排除词:丢弃(RR-06 原因已在 matched_by 语义外,计数可加)
-        if not result.matched and result.need_penetration and not item.content:
-            # 批次穿透(FR-19);负缓存只记「成功取回且未命中」(FR-21/RR-06)
-            if item.native_id and repo.negcache_has(conn, item.site, item.native_id):
-                out.skipped_negcache += 1
-                continue
-            detail = None
-            try:
-                detail = asyncio.run(adapter.scrape_detail(ctx=None, url=item.url))
-            except Exception as e:
-                log.warning("[%s] 详情异常(%s): %s", sc.key, item.title[:30], e)
-            if not detail:
-                out.detail_fail += 1   # FR-22:不保存不进负缓存,下一轮重试
-                continue
-            result = matcher.match_with_content(item.title, detail)
-            if not result.matched:
-                if item.native_id:
-                    repo.negcache_add(conn, item.site, item.native_id, "正文已取未命中")
-                out.skipped_negcache += 1
-                continue
-            item.content = detail[:MAX_CONTENT_CHARS]
+        if result.need_penetration:
+            if item.content:
+                # 适配器已富化正文(华电/国网详情富化):直接判定,无重复抓取成本
+                result = matcher.match_with_content(item.title, item.content)
+                if not result.matched:
+                    continue
+            else:
+                # 批次穿透(FR-19);负缓存只记「成功取回且未命中」(FR-21/RR-06)
+                if item.native_id and repo.negcache_has(conn, item.site, item.native_id):
+                    out.skipped_negcache += 1
+                    continue
+                detail = None
+                try:
+                    detail = asyncio.run(adapter.scrape_detail(ctx=None, url=item.url))
+                except Exception as e:
+                    log.warning("[%s] 详情异常(%s): %s", sc.key, item.title[:30], e)
+                if not detail:
+                    out.detail_fail += 1   # FR-22:不保存不进负缓存,下一轮重试
+                    continue
+                result = matcher.match_with_content(item.title, detail)
+                if not result.matched:
+                    if item.native_id:
+                        repo.negcache_add(conn, item.site, item.native_id, "正文已取未命中")
+                    out.skipped_negcache += 1
+                    continue
+                item.content = detail[:MAX_CONTENT_CHARS]
         if not result.matched:
             continue
 

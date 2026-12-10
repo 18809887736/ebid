@@ -48,10 +48,12 @@ def run_task(task: str, keywords: list[str], *, exe: str = "ego-browser",
 
     rows: list[dict] = []
     done_ok, done_err = False, None
-    for line in (proc.stdout or "").splitlines():
+    # ego 的 nodejs 环境把 console.log 重定向到自身日志流:NDJSON 在 stdout/stderr 都可能出现
+    lines = (proc.stdout or "").splitlines() + (proc.stderr or "").splitlines()
+    for line in lines:
         line = line.strip()
         if not line.startswith("{"):
-            continue  # 非协议行忽略(stderr 日志不会进 stdout)
+            continue  # 非协议行忽略(带 [ego-bridge] 前缀的日志不会以 { 开头)
         try:
             msg = json.loads(line)
         except json.JSONDecodeError:
