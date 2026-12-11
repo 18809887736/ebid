@@ -25,6 +25,12 @@
     }
   ],
   "live": {
-    "min_items": 10
+    "min_items": 10,
+    "known": [
+      {
+        "url": "https://www.chdtp.com/staticPage/zhaobiaogg/2026/12/10/zhaobiaogg_3952361_40926.html",
+        "title_contains": "包头东华热电有限公司2号机组循环水冷却塔内部综合治理项目招标公告"
+      }
+    ]
   }
 }

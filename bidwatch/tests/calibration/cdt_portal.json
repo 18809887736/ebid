@@ -10,6 +10,11 @@
     }
   ],
   "live": {
-    "min_items": 1
+    "min_items": 1,
+    "known_in_list": [
+      {
+        "title_contains": "山西公司阳城电厂柳家河、照山光伏电站AGC、AVC、PMU升级改造"
+      }
+    ]
   }
 }
