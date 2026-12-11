@@ -286,3 +286,35 @@ def test_no_mail_channel_is_a_failure(env, monkeypatch, no_real_toast):
 def dataclasses_replace(cfg, **changes):
     import dataclasses
     return dataclasses.replace(cfg, **changes)
+
+def test_detail_failure_is_retried_next_round(env, monkeypatch):
+    """ACC-15/FR-21/22:正文抓取失败不记负缓存,下一轮重试;取到且未命中才进负缓存。"""
+
+    class PenAdapter(FakeAdapter):
+        detail_ok = False
+        detail_calls = 0
+
+        async def scrape_list(self, ctx, window):   # type: ignore[override]
+            yield NoticeItem(site="fake", notice_type="招标公告", native_id="p1",
+                             title="二次设备框架采购公告", url="http://fake/p1", pub_date="2026-12-10")
+
+        async def scrape_detail(self, ctx, url):    # type: ignore[override]
+            PenAdapter.detail_calls += 1
+            return "本项目包含 AVC 自动电压控制系统" if PenAdapter.detail_ok else None
+
+    monkeypatch.setitem(registry._REGISTRY, "fake", PenAdapter)
+    engine.run_round(config=env, trigger="manual")            # 首轮:正文取不到 → 不入库、不进负缓存
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    assert PenAdapter.detail_calls == 1
+    assert conn.execute("SELECT COUNT(*) FROM notices").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM negcache").fetchone()[0] == 0
+    conn.close()
+
+    PenAdapter.detail_ok = True
+    engine.run_round(config=env, trigger="manual")            # 下一轮重试成功 → 命中入库
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    assert PenAdapter.detail_calls == 2
+    assert conn.execute("SELECT COUNT(*) FROM notices").fetchone()[0] == 1
+    conn.close()
