@@ -23,7 +23,7 @@ def register(cls: type[SiteAdapter]) -> type[SiteAdapter]:
 
 def auto_discover() -> None:
     """按依赖顺序导入全部适配器模块(sgcc_etp 依赖 sgcc_ecp,必须在它之后)。"""
-    from . import cdt_portal, chdtp, chnenergy, cweme, neep, sgcc_ecp, sgcc_etp  # noqa: F401
+    from . import cdt_portal, chdtp, chng, chnenergy, cweme, neep, sgcc_ecp, sgcc_etp  # noqa: F401
 
 
 def get_adapter(name: str) -> type[SiteAdapter]:

@@ -1,7 +1,11 @@
 """ego 节点(A6,设计稿 §4.1)。
 
 复用实测通道:`ego-browser nodejs -e "await import('<ego_bridge.mjs>')"`(host_cdt_rpa.ps1:7 同法),
-桥脚本参数走环境变量,结果走 stdout NDJSON。超时杀进程(FR-14)。CDP 路线未验证,不采用。
+结果走 stdout NDJSON。超时杀进程(FR-14)。CDP 路线未验证,不采用。
+
+参数传递(2026-12-11 实测修正):ego 的脚本环境在浏览器进程存活期间不反映后续调用传入的环境变量
+(第二次调用拿到的仍是第一次那一组——门户站因此曾每轮只查到第一个关键词)。所以参数不走 env,
+而是写进每次执行的代码串,经全局 __BW 交给桥脚本。
 """
 
 from __future__ import annotations
@@ -25,19 +29,21 @@ class EgoResult:
     error: str | None = None
 
 
+def build_code(task: str, keywords: list[str], pages: int = 1, cdp_url: str = "",
+               extra: dict | None = None) -> str:
+    """生成交给 ego 执行的代码串:参数经全局 __BW 传入(见模块说明),随后导入桥脚本。"""
+    cfg = json.dumps({"task": str(task), "keywords": [str(k) for k in keywords],
+                      "pages": int(pages), "cdp": cdp_url, **(extra or {})}, ensure_ascii=False)
+    return f"globalThis.__BW = {cfg}; await import('{_BRIDGE.as_uri()}')"
+
+
 def run_task(task: str, keywords: list[str], *, exe: str = "ego-browser",
-             timeout_s: int = 240, pages: int = 1, cdp_url: str = "") -> EgoResult:
+             timeout_s: int = 240, pages: int = 1, cdp_url: str = "",
+             extra: dict | None = None) -> EgoResult:
     """执行一次桥任务;任何异常/超时都归为 ok=False(站点告警,不降级——防静默漏公告)。"""
-    env = os.environ.copy()
-    env.update({
-        "BW_TASK": task,
-        "BW_KEYWORDS": "|".join(keywords),
-        "BW_PAGES": str(pages),
-        "BW_CDP": cdp_url,
-    })
-    cmd = [exe, "nodejs", "-e", f"await import('{_BRIDGE.as_uri()}')"]
+    cmd = [exe, "nodejs", "-e", build_code(task, keywords, pages, cdp_url, extra)]
     try:
-        proc = subprocess.run(cmd, env=env, capture_output=True, text=True,
+        proc = subprocess.run(cmd, capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=timeout_s)
     except subprocess.TimeoutExpired:
         log.warning("ego 桥超时(>%ss),任务=%s", timeout_s, task)
@@ -59,7 +65,10 @@ def run_task(task: str, keywords: list[str], *, exe: str = "ego-browser",
         except json.JSONDecodeError:
             continue
         if msg.get("type") == "row":
-            rows.append(msg.get("row") or {})
+            row = dict(msg.get("row") or {})
+            row["_page"] = msg.get("page", 1)   # 页号与关键词随行携带(适配器按页做增量停止)
+            row["_kw"] = msg.get("kw")
+            rows.append(row)
         elif msg.get("type") == "done":
             done_ok = bool(msg.get("ok"))
             done_err = msg.get("error") or None

@@ -111,6 +111,7 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
             site_ctx = {
                 "scan_new": lambda items, _s=sc.key: repo.scan_seen_new_count(conn, _s, items),
                 "scan_add": lambda items, _s=sc.key: repo.scan_seen_add(conn, _s, items),
+                "pen_words": list(matcher.batch_penetrate),   # ego 桥等需要在采集端判断穿透词的适配器用
             }
             outcome = _run_site(conn, sc, matcher, config, from_date, first_run,
                                 ctx=site_ctx, run_id=run_id)

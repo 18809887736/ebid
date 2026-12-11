@@ -113,3 +113,12 @@ def test_neep_truncation_rule_and_jsonp():
     assert rows and rows[0]["inquireCode"] == "X1"
     assert parse_list_jsonp('bwc({"respCode":"9999","data":null})') == []
     assert parse_list_jsonp("<html>400</html>") == []
+
+
+def test_ego_build_code_embeds_params():
+    """ego 脚本环境不反映后续调用的环境变量,参数必须写进代码串(曾导致门户站每轮只查第一个关键词)。"""
+    from bidwatch.nodes.ego import build_code
+    code = build_code("chng", ["A&B", "自动电压"], pages=3)
+    assert code.startswith("globalThis.__BW = {" + '"task": "chng"')
+    assert '"keywords": ["A&B", "自动电压"]' in code and '"pages": 3' in code
+    assert "await import('file:///" in code and "ego_bridge.mjs" in code

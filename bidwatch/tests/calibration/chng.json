@@ -1,0 +1,15 @@
+{
+  "fixture_checks": [
+    {
+      "file": "ego_rows_p1.json",
+      "parser": "parse_ego_rows",
+      "min_items": 15,
+      "expect_native_ids": [
+        "12963585"
+      ]
+    }
+  ],
+  "live": {
+    "min_items": 10
+  }
+}

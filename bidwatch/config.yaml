@@ -49,7 +49,7 @@ sites:
   cdt_portal: { name: "大唐cdt-ec门户",     enabled: true, url: "https://www.cdt-ec.com/notice/moreController/toMore?globleType=0", node: "ego" }
   # 二期(D-18):espic / chng / neep,见 docs/design/架构设计.md §15
   espic:      { name: "国电投电能易购",      enabled: false, url: "https://ebid.espic.com.cn/", node: "ssh_linux" }
-  chng:       { name: "华能集团电商",        enabled: false, url: "https://ec.chng.com.cn" }
+  chng:       { name: "华能集团电商",        enabled: true, gray: true, url: "https://ec.chng.com.cn/channel/home/#/", node: "ego" }   # W08:2026-12-11 实测本机无头过不了防护、ego 真实浏览器可取;灰度只记录不发信
   neep:       { name: "国家能源e购",        enabled: true, gray: true, url: "https://www.neep.shop/" }   # W07:2026-12-11 实测有公开 JSONP 接口(逐核心词查询);灰度只记录不发信
 
 notify:

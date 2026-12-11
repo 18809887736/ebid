@@ -15,11 +15,13 @@ def test_load_real_repo_config():
     assert "AVC" in cfg.include and "二次设备" in cfg.batch_penetrate and "保洁" in cfg.exclude
     assert cfg.schedule_runs == ["08:30", "14:30"]
     assert cfg.pub_date_span_days == 30
-    # 上线态(D-18 灰度配置):一期 5 站启用并通知;电工专区(W09)2026-12-11 实测通过后以灰度接入(只记录不发信)
-    assert {s.key for s in cfg.enabled_sites()} == {"chnenergy", "cweme", "chdtp", "sgcc", "cdt_portal",
-                                                  "sgcc_etp", "neep"}
-    assert cfg.sites["sgcc_etp"].gray is True and cfg.sites["neep"].gray is True
-    assert all(not s.gray for s in cfg.enabled_sites() if s.key not in ("sgcc_etp", "neep"))
+    # 上线态:一期 5 站(D-18)启用并通知;2026-12-11 实测通过的三站以灰度接入(只记录不发信):
+    # W07 国能e购、W08 华能(ego 节点)、W09 电工专区
+    notifying = {"chnenergy", "cweme", "chdtp", "sgcc", "cdt_portal"}
+    gray = {"sgcc_etp", "neep", "chng"}
+    assert {s.key for s in cfg.enabled_sites()} == notifying | gray
+    assert {s.key for s in cfg.enabled_sites() if s.gray} == gray
+    assert cfg.sites["chng"].node == "ego"
     # 2026-12-11 上线:agently 过渡通道实测送达,notify 已开;SMTP 授权码就位后叠加为第二通道
     assert cfg.notify_enabled is True
     assert set(cfg.sites) >= {"chnenergy", "cweme", "chdtp", "sgcc", "sgcc_etp", "cdt_portal"}
