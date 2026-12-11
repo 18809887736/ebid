@@ -50,12 +50,20 @@ python -m bidwatch auth set smtp_primary --code-file runtime\qq_code.txt
 | pending 积压 toast | 修邮件通道;恢复后下一轮自动补发 |
 | 磁盘 toast | 清理 C 盘(<2GB 告警);备份在 `runtime/backup/` 可删旧的 |
 
-## 5. 备份与恢复
+## 5. 依赖升级（Playwright，RR-11）
+
+Playwright 版本固定在 `pyproject.toml`（当前 1.64.1），浏览器构建与它绑定。升级步骤：
+
+1. 改 `pyproject.toml` 里的版本号，执行 `pip install -e bidwatch` 与 `python -m playwright install chromium`。
+2. 跑单测 `python -m pytest tests/unit -q`，再跑真站标定：`python -m bidwatch selftest --site chdtp --live` 与 `--site sgcc --live`（这两个站依赖浏览器过防护）。
+3. 任一步失败就回退版本号并重装；通过后再观察一轮灰度站的采集结果。
+
+## 6. 备份与恢复
 
 - 每日首轮自动 `VACUUM INTO runtime/backup/bidwatch-YYYYMMDD.db`,保留 14 份。
 - 恢复:停轮次(锁自然释放)→ 用备份覆盖 `runtime/bidwatch.db` → `doctor` 验证。
 
-## 6. 新站点上线(灰度)
+## 7. 新站点上线(灰度)
 
 站点接入流程见 `docs/requirements/03` §10。配置里打开一个新站时同时加 `gray: true`:
 
@@ -67,9 +75,10 @@ python -m bidwatch auth set smtp_primary --code-file runtime\qq_code.txt
 - 查看灰度命中:`python -m bidwatch history --status gray --site <站点代号>`;用 `vocab` 预演词库效果。
 - 观察至少 3 天(覆盖一次空窗和一次故障)后,把 `gray` 改成 `false`(或删掉)即转正:之后的新命中正常发信;灰度期间已记录的命中不补发。
 
-## 7. 已知限制(诚实清单)
+## 8. 已知限制(诚实清单)
 
-- cdt-ec 门户=逐词查询(10 词),无全量翻页;agently 令牌过期需重新 auth login;
+- cdt-ec 门户、华能=真实浏览器(ego)节点;国能e购=逐核心词查询(每轮约 20 次请求);agently 令牌过期需重新 auth login;
+- 当前八个站点:国能E招、犀维、华电、国网、大唐门户五站正常通知;国能e购、华能、电工专区三站处于灰度(只记录不发信)。
 - 华电静态列表只含最新 ~10-30 条,补漏深翻不可用(SITE-12/SITE-14 等 SITE 项见 docs/requirements/03);
 - FR-42 增量停止为页级粒度(整页已见即停),日期倒序站点语义安全;
 - 灰度观察期:2026-12-11 起 3 天(至 12-14),期间已实测两轮全 ok + 邮件送达。
