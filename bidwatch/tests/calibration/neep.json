@@ -1,0 +1,15 @@
+{
+  "fixture_checks": [
+    {
+      "file": "jsonp_inquiry_AVC.json",
+      "parser": "parse_list_jsonp",
+      "min_items": 3,
+      "expect_native_ids": [
+        "WZCX-WZXJ-2026120015"
+      ]
+    }
+  ],
+  "live": {
+    "min_items": 1
+  }
+}

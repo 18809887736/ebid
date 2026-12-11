@@ -136,3 +136,22 @@ def test_gray_site_records_but_never_pends(env):
     assert {r["status"] for r in conn.execute("SELECT status FROM notices")} == {"gray"}
     assert conn.execute("SELECT COUNT(*) FROM notices WHERE status='pending'").fetchone()[0] == 0
     conn.close()
+
+def test_search_hit_does_not_override_exclude(env, monkeypatch):
+    """FR-17 优先于 FR-20:站内搜索命中的条目标题含排除词时仍然丢弃,不得以「搜索命中」放行。"""
+
+    class SearchHitAdapter(FakeAdapter):
+        async def scrape_list(self, ctx, window):   # type: ignore[override]
+            yield NoticeItem(site="fake", notice_type="招标公告", native_id="s1",
+                             title="AVC 系统保洁服务", url="http://fake/s1", pub_date="2026-12-10",
+                             search_hit=True)
+            yield NoticeItem(site="fake", notice_type="招标公告", native_id="s2",
+                             title="标题被截断的搜索…", url="http://fake/s2", pub_date="2026-12-10",
+                             search_hit=True)
+
+    monkeypatch.setitem(registry._REGISTRY, "fake", SearchHitAdapter)
+    assert engine.run_round(config=env, trigger="manual") == 0
+    conn = sqlite3.connect(paths.DB_PATH)
+    titles = {r[0] for r in conn.execute("SELECT title FROM notices")}
+    conn.close()
+    assert "标题被截断的搜索…" in titles and all("保洁" not in t for t in titles)

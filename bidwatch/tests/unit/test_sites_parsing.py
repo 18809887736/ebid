@@ -103,3 +103,13 @@ def test_cweme_uses_time_window_only_on_catchup(monkeypatch):
                     deep_paging=False, is_catchup=False)
     asyncio.run(collect(adapter, normal))
     assert calls and all(c["startDate"] == "" and c["endDate"] == "" for c in calls)
+
+
+def test_neep_truncation_rule_and_jsonp():
+    from bidwatch.sites.neep import parse_list_jsonp, title_looks_truncated
+    assert title_looks_truncated("国家能源集团天津电力有限公司-天津国能盘山发电有限责任公司-")
+    assert not title_looks_truncated("国电电力秦皇岛发电有限责任公司自动消防系统外委维护询价采购")
+    rows = parse_list_jsonp('bwc({"respCode":"0000","data":{"rows":[{"inquireName":"AVC 采购","inquireCode":"X1"}]}})')
+    assert rows and rows[0]["inquireCode"] == "X1"
+    assert parse_list_jsonp('bwc({"respCode":"9999","data":null})') == []
+    assert parse_list_jsonp("<html>400</html>") == []

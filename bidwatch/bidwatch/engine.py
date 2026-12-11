@@ -262,7 +262,8 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
 
         # 匹配(FR-20:站内搜索来源直接放行)
         result = matcher.classify_title(item.title)
-        if item.search_hit and not result.matched:
+        if item.search_hit and not result.matched and not result.excluded_by:
+            # FR-20:站内搜索来源放行(标题可能被截断);FR-17 优先——排除词命中仍然丢弃
             from .matcher import MatchResult
             result = MatchResult(matched=True, matched_by="搜索命中")
         if result.excluded_by:

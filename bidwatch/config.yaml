@@ -50,7 +50,7 @@ sites:
   # 二期(D-18):espic / chng / neep,见 docs/design/架构设计.md §15
   espic:      { name: "国电投电能易购",      enabled: false, url: "https://ebid.espic.com.cn/", node: "ssh_linux" }
   chng:       { name: "华能集团电商",        enabled: false, url: "https://ec.chng.com.cn" }
-  neep:       { name: "国家能源e购",        enabled: false, url: "https://www.neep.shop/" }
+  neep:       { name: "国家能源e购",        enabled: true, gray: true, url: "https://www.neep.shop/" }   # W07:2026-12-11 实测有公开 JSONP 接口(逐核心词查询);灰度只记录不发信
 
 notify:
   enabled: true           # 2026-12-11 上线:agently 过渡通道实测送达;SMTP 授权码就位后叠加为第二通道

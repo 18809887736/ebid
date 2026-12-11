@@ -98,7 +98,19 @@ def run_selftest(site: str, live: bool = False) -> int:
             import asyncio
 
             from .windows import compute_window
-            adapter = adapter_cls({})
+            # 真站模式按生产同一路径:逐词查询类适配器(cdt_portal/neep)需要当前词库
+            try:
+                from .config import load_config
+                live_cfg = load_config(paths.CONFIG_PATH)
+            except Exception:
+                from .config import AppConfig
+                live_cfg = AppConfig()
+            nodes = live_cfg.raw.get("nodes") or {}
+            adapter = adapter_cls({
+                "keywords": list(live_cfg.include),
+                "ego_exe": (nodes.get("ego") or {}).get("exe", "ego-browser"),
+                "timeout_s": int((nodes.get("ego") or {}).get("timeout_s", 240)),
+            })
             w = compute_window(None)
 
             async def _collect():
