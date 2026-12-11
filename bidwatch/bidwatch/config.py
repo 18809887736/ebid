@@ -45,7 +45,6 @@ class AppConfig:
     exclude: list[str] = field(default_factory=list)
     sites: dict[str, SiteConfig] = field(default_factory=dict)
     notify_enabled: bool = False
-    daily_report_with_slot: str = "08:30"
     smtp_primary: SmtpConfig | None = None
     smtp_secondary: SmtpConfig | None = None
     raw: dict = field(default_factory=dict)
@@ -118,7 +117,6 @@ def load_config(path: Path) -> AppConfig:
         exclude=[w for w in (kw.get("exclude") or []) if str(w).strip()],
         sites=sites,
         notify_enabled=bool(notify.get("enabled", False)),
-        daily_report_with_slot=str(notify.get("daily_report_with_slot", runs[0])),
         smtp_primary=_smtp("smtp_primary"),
         smtp_secondary=_smtp("smtp_secondary"),
         raw=raw,

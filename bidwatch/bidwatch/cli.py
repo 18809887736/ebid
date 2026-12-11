@@ -72,10 +72,11 @@ def main(argv: list[str] | None = None) -> int:
         from .config import load_config
         from .engine import run_round
         from .logsetup import setup_logging
+        from .schedule import slot_names
         from .storage import db, repo
         log = setup_logging()
         config = load_config(paths.CONFIG_PATH)
-        names = ["morning", "afternoon"]
+        names = slot_names(config.schedule_runs)   # 与计划任务参数同一套槽位名
         now = datetime.now()
         code = exitcodes.OK
         conn = db.connect(paths.DB_PATH)
@@ -83,10 +84,10 @@ def main(argv: list[str] | None = None) -> int:
         for i, hm in enumerate(config.schedule_runs):
             h, m = map(int, hm.split(":"))
             slot_at = now.replace(hour=h, minute=m, second=0, microsecond=0)
+            slot = names[i]
             if slot_at > now:
-                log.info("槽位 %s(%s) 未到触发时刻,跳过", hm, names[i] if i < len(names) else f"s{i + 1}")
+                log.info("槽位 %s(%s) 未到触发时刻,跳过", hm, slot)
                 continue
-            slot = names[i] if i < len(names) else f"s{i + 1}"
             if repo.slot_done(conn, now.strftime("%Y-%m-%d"), slot):
                 log.info("槽位 %s(%s) 当日已完成", hm, slot)
                 continue

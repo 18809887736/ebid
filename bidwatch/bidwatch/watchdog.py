@@ -24,13 +24,14 @@ THROTTLE_HOURS = 24
 
 
 def _expected_slot_deadline(now: datetime) -> tuple[datetime, datetime] | None:
-    """(最近已过触发时刻的槽位触发时间, 该槽应完成的时刻=触发+宽限)。"""
+    """(最近已过触发时刻的槽位触发时间, 该槽应完成的时刻=触发+宽限)。巡检时刻取自 config(RR-04)。"""
+    from .schedule import schedule_runs
     slot_at = None
-    for hm in ("08:30", "14:30"):   # 与 config.schedule.runs 对齐;看门狗独立运行,容错固定值
+    for hm in schedule_runs():
         h, m = map(int, hm.split(":"))
         t = now.replace(hour=h, minute=m, second=0, microsecond=0)
         if t <= now:
-            slot_at = t
+            slot_at = max(slot_at, t) if slot_at else t
     return (slot_at, slot_at + STALL_GRACE) if slot_at else None
 
 

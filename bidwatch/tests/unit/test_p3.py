@@ -140,6 +140,18 @@ def test_schedule_definitions_and_ps():
     assert "RepetitionInterval" in ps_hourly and "watchdog" in ps_hourly
 
 
+def test_schedule_definitions_follow_config_runs():
+    """RR-04:任务时间与槽位名跟随 config.schedule.runs,而不是写死。"""
+    from bidwatch.schedule import schedule_runs, slot_names, task_definitions
+    defs = task_definitions(["09:00", "15:00", "21:00"])
+    assert [d["name"] for d in defs] == ["ebid-round-0900", "ebid-round-1500", "ebid-round-2100",
+                                         "ebid-watchdog"]
+    assert [d["args"] for d in defs[:3]] == ["run --slot morning", "run --slot afternoon", "run --slot s3"]
+    assert slot_names(["09:00", "15:00", "21:00"]) == ["morning", "afternoon", "s3"]
+    assert "-Daily -At '21:00'" in build_ps(defs[2])
+    assert schedule_runs() == ["08:30", "14:30"]   # 仓库当前配置
+
+
 def test_watchdog_missing_db(tmp_path: Path, monkeypatch):
     from bidwatch import paths
     monkeypatch.setattr(paths, "DB_PATH", tmp_path / "nope.db")
