@@ -183,7 +183,9 @@ class Mailer:
         channels = self._channels()
         if not channels:
             log.warning("无可用邮件渠道(未配置或凭据缺失)——待发 %d 条原样保留", len(pending))
-            return ("skipped" if not pending else "no_channels"), False, {}
+            if not pending and not extra_html:
+                return "skipped", False, {}      # 本来就没有要发的
+            return "no_channels", False, {}      # 有东西要发却发不出:RR-05/OPS-06 按故障处理
         if not pending and not extra_html:
             return "idle", False, {}   # 无可发内容:如实标注,不记成 sent
 

@@ -224,3 +224,65 @@ def test_classify_site_error():
     assert engine.classify_site_error("NameError: name 'x' is not defined") == "error"
     assert engine.classify_site_error("TimeoutError: 超时(>240s)") == "error"
     assert engine.classify_site_error("") == "error"
+
+def test_deadline_change_requeues_notified_notice(env, monkeypatch, no_real_toast):
+    """FR-28/DATA-11:已通知公告的截止时间变了 → 回到待发并标注「截止变更」;
+    新值为空(适配器没取到)或只是写法不同都不算变化;送达台账要清掉,否则重发会被当成已送达。"""
+    from bidwatch.notify.mailer import Mailer
+    from bidwatch.storage import repo
+
+    class TimedAdapter(FakeAdapter):
+        deadline = "2026-12-20 17:00:00"
+
+        async def scrape_list(self, ctx, window):   # type: ignore[override]
+            yield NoticeItem(site="fake", notice_type="招标公告", native_id="t1",
+                             title="AVC 公告", url="http://fake/t1", pub_date="2026-12-10",
+                             deadline=TimedAdapter.deadline)
+
+    monkeypatch.setattr(Mailer, "_channels", lambda self: [])
+    monkeypatch.setitem(registry._REGISTRY, "fake", TimedAdapter)
+    cfg = dataclasses_replace(env, notify_enabled=True)
+    engine.run_round(config=cfg, trigger="manual")
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    key = conn.execute("SELECT dedup_key FROM notices").fetchone()[0]
+    repo.mark_notified(conn, [key])
+    repo.record_delivery(conn, [key], "smtp_primary", "me@example.com", success=True)
+
+    def row():
+        return conn.execute("SELECT status, deadline, deadline_flag FROM notices WHERE dedup_key=?",
+                            (key,)).fetchone()
+
+    TimedAdapter.deadline = None                       # 没取到截止时间:不算变化
+    engine.run_round(config=cfg, trigger="manual")
+    assert tuple(row()) == ("notified", "2026-12-20 17:00:00", 0)
+    TimedAdapter.deadline = "2026-12-20T17:00:00"      # 同一时刻的另一种写法:不算变化
+    engine.run_round(config=cfg, trigger="manual")
+    assert tuple(row()) == ("notified", "2026-12-20 17:00:00", 0)
+    TimedAdapter.deadline = "2026-12-25 09:00"         # 真的变了
+    engine.run_round(config=cfg, trigger="manual")
+    got = row()
+    assert tuple(got)[:2] == ("pending", "2026-12-25 09:00") and got["deadline_flag"] == 1
+    assert repo.delivered_keys(conn, "smtp_primary", "me@example.com") == set()
+    conn.close()
+
+
+def test_no_mail_channel_is_a_failure(env, monkeypatch, no_real_toast):
+    """RR-05/OPS-06:通知已开启却没有任何可用邮件通道 → 按邮件故障处理(退出码 3 + 桌面提醒),不当正常轮次。"""
+    from bidwatch.notify.mailer import Mailer
+
+    monkeypatch.setattr(Mailer, "_channels", lambda self: [])
+    engine.run_round(config=env, trigger="manual")            # 通知关闭时不算故障
+    assert not any("邮件通道" in body for _, body in no_real_toast)
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.execute("DELETE FROM notices")
+    conn.commit()
+    conn.close()
+    assert engine.run_round(config=dataclasses_replace(env, notify_enabled=True),
+                            trigger="manual") == 3
+    assert any("邮件通道" in body for _, body in no_real_toast)
+
+
+def dataclasses_replace(cfg, **changes):
+    import dataclasses
+    return dataclasses.replace(cfg, **changes)

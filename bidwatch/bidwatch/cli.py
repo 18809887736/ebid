@@ -53,6 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     p_v = sub.add_parser("vocab", help="词库对最近公告预演匹配(OPS-11/Q-11)")
     p_v.add_argument("--days", type=int, default=7)
 
+    sub.add_parser("status", help="运行状态一览:最近几轮、各站、待发、看门狗、计划任务(OPS-03)")
     p_st = sub.add_parser("selftest", help="标定回归(SITE-G5;夹具默认,--live 真站)")
     p_st.add_argument("--site", required=True)
     p_st.add_argument("--live", action="store_true")
@@ -143,6 +144,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "vocab":
         from .history import preview_vocab
         return preview_vocab(days=args.days)
+
+    if args.cmd == "status":
+        from .status import print_status
+        return print_status()
 
     if args.cmd == "selftest":
         from .selftest import run_selftest

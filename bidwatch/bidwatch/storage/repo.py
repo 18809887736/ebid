@@ -51,11 +51,26 @@ def notice_deadline(conn: sqlite3.Connection, dedup_key: str) -> str | None:
 
 
 def requeue_for_deadline_change(conn: sqlite3.Connection, dedup_key: str, new_deadline: str) -> None:
-    """DATA-11:已通知公告截止时间变化 → 回到 pending 并标注。"""
+    """DATA-11:已通知公告截止时间变化 → 回到 pending 并标注。
+
+    同时清掉该公告的送达台账:台账记录的是「旧截止时间那一版」已送达,不清掉的话
+    重发时各渠道都会把它当成已送达而跳过,结果标成已通知却没发出去。
+    """
     conn.execute(
         "UPDATE notices SET status='pending', deadline=?, deadline_flag=1, notified_at=NULL WHERE dedup_key=?",
         (new_deadline, dedup_key),
     )
+    conn.execute("DELETE FROM deliveries WHERE dedup_key=?", (dedup_key,))
+    conn.commit()
+
+
+def notice_status(conn: sqlite3.Connection, dedup_key: str) -> str | None:
+    row = conn.execute("SELECT status FROM notices WHERE dedup_key=?", (dedup_key,)).fetchone()
+    return row[0] if row else None
+
+
+def update_deadline(conn: sqlite3.Connection, dedup_key: str, deadline: str) -> None:
+    conn.execute("UPDATE notices SET deadline=? WHERE dedup_key=?", (deadline, dedup_key))
     conn.commit()
 
 

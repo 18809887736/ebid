@@ -40,6 +40,7 @@ class SiteOutcome:
     skipped_span: int = 0
     skipped_seen: int = 0
     skipped_negcache: int = 0
+    deadline_changes: int = 0
     detail_fail: int = 0
     pages: int = 0
     error: str | None = None
@@ -122,10 +123,10 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
             outcomes.append(outcome)
             if outcome.alerting():
                 codes.append(exitcodes.ALERT)
-            log.info("[站点] %s: status=%s 扫=%s 命中=%s 新=%s 噪音=%s 过期=%s 已见=%s 负缓存=%s 详情失败=%s",
+            log.info("[站点] %s: status=%s 扫=%s 命中=%s 新=%s 噪音=%s 过期=%s 已见=%s 负缓存=%s 详情失败=%s 截止变更=%s",
                      sc.key, outcome.status, outcome.scanned, outcome.matched, outcome.new,
                      outcome.skipped_noise, outcome.skipped_span, outcome.skipped_seen,
-                     outcome.skipped_negcache, outcome.detail_fail)
+                     outcome.skipped_negcache, outcome.detail_fail, outcome.deadline_changes)
 
         overall = exitcodes.worst(*codes) if codes else exitcodes.OK
 
@@ -163,6 +164,11 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
             if dual_fail:
                 write_spool(repo.get_pending(conn), channel_results)
                 desktop_notify("bidwatch 邮件双通道失败", "待发公告已落盘,恢复后自动补发")
+                overall = exitcodes.worst(overall, exitcodes.MAIL)
+            if mail_status == "no_channels":
+                # RR-05/OPS-06:通知已开启却没有任何可用邮件通道——明确按故障处理,不当正常轮次
+                _toast_once(conn, "no_channels",
+                            "通知已开启,但没有任何可用的邮件通道(用 doctor 检查凭据与 agently 备援);公告保留待发")
                 overall = exitcodes.worst(overall, exitcodes.MAIL)
             log.info("邮件阶段: %s (%s)", mail_status, channel_results)
         else:
@@ -250,6 +256,45 @@ def _site_alert_mails(conn, config: AppConfig) -> list[tuple[str, str, str, str,
                 f"站点恢复:{sc.name} 已恢复采集(最近成功 {last_ok})",
                 sc.key, "recover"))
     return out
+
+
+_DT_FORMATS = ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d")
+
+
+def _same_instant(a: str, b: str) -> bool:
+    """两个时间字符串是否同一时刻(能解析就按时刻比,解析不了按原文比)。"""
+    def parse(v):
+        for fmt in _DT_FORMATS:
+            try:
+                return datetime.strptime((v or "").strip(), fmt)
+            except ValueError:
+                continue
+        return None
+    pa, pb = parse(a), parse(b)
+    if pa is not None and pb is not None:
+        return pa == pb
+    return (a or "").strip() == (b or "").strip()
+
+
+def _track_deadline_change(conn, key: str, item: NoticeItem) -> bool:
+    """已入库公告的截止时间跟踪(FR-28、DATA-06/11)。
+
+    只在新值非空且与库里不同的时候动作——适配器偶尔取不到截止时间(新值为空)不算变化,
+    否则一次详情抓取失败就会把已通知的公告打回待发。已通知的回到待发并标注「截止变更」;
+    待发、灰度、基线里的只更新截止时间。返回是否触发了一次重新通知。
+    """
+    if not item.deadline:
+        return False
+    old = repo.notice_deadline(conn, key)
+    if old and _same_instant(old, item.deadline):
+        return False
+    status = repo.notice_status(conn, key)
+    if status == "notified":
+        repo.requeue_for_deadline_change(conn, key, item.deadline)
+        log.info("[截止变更] %s:%s → %s,回到待发", item.title[:40], old or "无", item.deadline)
+        return True
+    repo.update_deadline(conn, key, item.deadline)
+    return False
 
 
 def _toast(body: str, title: str = "bidwatch") -> None:
@@ -377,6 +422,8 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
                 pass
         key = item.dedup_key()
         if repo.notice_exists(conn, key):
+            if _track_deadline_change(conn, key, item):   # FR-28/DATA-11:同一公告截止时间变了要重新通知
+                out.deadline_changes += 1
             out.skipped_seen += 1
             continue
 

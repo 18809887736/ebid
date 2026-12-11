@@ -11,6 +11,7 @@
 | 查历史公告 | `python -m bidwatch history --kw AVC --days 7` |
 | 导出 CSV | `python -m bidwatch history --days 30 --export runtime\export.csv` |
 | 词库预演(改词前) | `python -m bidwatch vocab` |
+| 看运行状态 | `python -m bidwatch status`(最近几轮、各站、待发、看门狗、计划任务的下次运行时间) |
 | 自检 | `python -m bidwatch doctor` |
 
 日常巡检由任务计划自动执行(ebid-round-0830 / ebid-round-1430),看门狗每小时第 7 分运行一次(ebid-watchdog,由 24 个每日触发器组成)。看门狗每次运行写一条心跳;巡检轮次、日报和 `doctor` 都会核对它,超过 3 小时没有心跳就提醒——看门狗自己停了也能被发现。
@@ -36,10 +37,12 @@ python -m bidwatch auth set smtp_primary --code-file runtime\qq_code.txt
 
 ## 3. 状态判读
 
-- `mail_status`: idle(本轮无可发内容)/ sent(已配置渠道全部成功)/ partial(部分成功,缺口自动补发)/ dual_fail(全失败:spool 落盘+toast+退出码 3;若启用了 agently 备援,未送达公告已先行发出)/ no_channels(没有可用渠道)/ skipped(notify 关闭)。
+- `mail_status`: idle(本轮无可发内容)/ sent(已配置渠道全部成功)/ partial(部分成功,缺口自动补发)/ dual_fail(全失败:spool 落盘+toast+退出码 3;若启用了 agently 备援,未送达公告已先行发出)/ no_channels(通知已开启却没有可用邮件通道:按邮件故障处理,退出码 3 加桌面提醒)/ skipped(通知关闭)。
 - 站点 status:`ok` 正常;`empty` 真空窗(0 条属正常,不计失败);`blocked` 疑似被站点的防护或验证页拦住;`error` 请求或解析报错;`partial` 部分失败可能漏采。
 - 站点告警:同一站连续 2 轮 `blocked`/`error` 后发一封站点告警邮件(同一站 24 小时至多一封),恢复时发一封恢复通知。
 - pending 积压:邮件通道恢复后下一轮自动补发;>24h 看门狗会 toast。
+- 截止变更:同一公告的截止时间变了(新值非空且与库里不同)时,已通知的公告回到待发并标注「截止变更」;
+  没取到截止时间不算变化。
 
 ## 4. 故障对照
 
@@ -77,7 +80,18 @@ Playwright 版本固定在 `pyproject.toml`（当前 1.64.1），浏览器构建
 - 查看灰度命中:`python -m bidwatch history --status gray --site <站点代号>`;用 `vocab` 预演词库效果。
 - 观察至少 3 天(覆盖一次空窗和一次故障)后,把 `gray` 改成 `false`(或删掉)即转正:之后的新命中正常发信;灰度期间已记录的命中不补发。
 
-## 8. 已知限制(诚实清单)
+## 8. 回滚(OPS-09)
+
+每个可用版本都打了标签(`git tag` 查看)。回滚就是把工作区切回那个标签:
+
+1. 用 `python -m bidwatch status` 确认最近一轮已经结束(没有正在跑的轮次)。
+2. `cd C:\work\ebid && git status`(先看有没有未提交的改动),然后 `git switch --detach <标签>`。
+3. `cd bidwatch && python -m pytest tests/unit -q`,再 `python -m bidwatch doctor`,最后手动跑一轮 `python -m bidwatch run`。
+4. 要回到最新版本:`git switch main`。
+
+数据库向前兼容:新版本多出来的表,旧版本会忽略;回滚后这些表仍在,重新升级时接着用。
+
+## 9. 已知限制(诚实清单)
 
 - cdt-ec 门户、华能=真实浏览器(ego)节点;国能e购=逐核心词查询(每轮约 20 次请求);agently 令牌过期需重新 auth login;
 - 当前八个站点:国能E招、犀维、华电、国网、大唐门户五站正常通知;国能e购、华能、电工专区三站处于灰度(只记录不发信)。

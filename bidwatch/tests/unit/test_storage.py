@@ -144,3 +144,14 @@ def test_backup_verify_and_corrupt(conn, tmp_path: Path):
         verify_backup(bad)
     with pytest.raises(BackupError):
         verify_backup(bdir / "missing.db")
+
+
+def test_requeue_clears_delivery_ledger(conn):
+    """重新通知时必须清掉旧的送达记录,否则重发会被各渠道当成已送达而跳过。"""
+    k = repo.save_notice(conn, site="cweme", notice_type="招标公告", native_id="r1",
+                         title="AVC 公告", url="http://x/r1", deadline="2026-12-20")
+    repo.record_delivery(conn, [k], "smtp_primary", "me@example.com", success=True)
+    assert repo.delivered_keys(conn, "smtp_primary", "me@example.com") == {k}   # 台账生效
+    repo.mark_notified(conn, [k])
+    repo.requeue_for_deadline_change(conn, k, "2026-12-26")
+    assert repo.delivered_keys(conn, "smtp_primary", "me@example.com") == set()  # 重排后不会被当成已送达
