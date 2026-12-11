@@ -24,20 +24,39 @@ from ..storage import repo
 
 log = logging.getLogger("bidwatch.notify.mailer")
 
+DEFAULT_SENDER_NAME = "bidwatch 监控"
+
+
+def sender_name_of(config) -> str:
+    """发件人显示名:config 的 notify.sender_name,未配置时用缺省值。"""
+    try:
+        return str(((getattr(config, "raw", None) or {}).get("notify") or {}).get("sender_name")
+                   or DEFAULT_SENDER_NAME)
+    except Exception:
+        return DEFAULT_SENDER_NAME
+
+
+def build_message(cfg: SmtpConfig, receiver: str, subject: str,
+                  html_part: str, text_part: str, sender_name: str = DEFAULT_SENDER_NAME):
+    """组装邮件;发件人带显示名(非 ASCII 名按 RFC 2047 编码),便于用户按发件人建收信规则。"""
+    from email.utils import formataddr
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = Header(subject, "utf-8")
+    msg["From"] = formataddr((sender_name, cfg.sender))
+    msg["To"] = receiver
+    msg.attach(MIMEText(text_part, "plain", "utf-8"))
+    msg.attach(MIMEText(html_part, "html", "utf-8"))
+    return msg
+
 
 def smtp_send(cfg: SmtpConfig, password: str, receiver: str, subject: str,
-              html_part: str, text_part: str) -> bool:
-    """真实 SMTP 发送(可注入替换)。"""
+              html_part: str, text_part: str, *, sender_name: str = DEFAULT_SENDER_NAME) -> bool:
+    """真实 SMTP 发送(可注入替换;前六个位置参数是注入实现的稳定契约)。"""
     if not (cfg.host and cfg.sender and receiver and password):
         log.error("SMTP 配置不完整: host=%s sender=%s receiver=%s 有无密码=%s",
                   cfg.host, cfg.sender, receiver, bool(password))
         return False
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = Header(subject, "utf-8")
-    msg["From"] = cfg.sender
-    msg["To"] = receiver
-    msg.attach(MIMEText(text_part, "plain", "utf-8"))
-    msg.attach(MIMEText(html_part, "html", "utf-8"))
+    msg = build_message(cfg, receiver, subject, html_part, text_part, sender_name)
     try:
         if cfg.ssl:
             server = smtplib.SMTP_SSL(cfg.host, cfg.port, context=ssl.create_default_context(), timeout=30)
@@ -112,7 +131,11 @@ class Mailer:
     def __init__(self, config: AppConfig, conn, sender_func=None):
         self.config = config
         self.conn = conn
-        self.send = sender_func or smtp_send
+        if sender_func is None:
+            import functools
+            self.send = functools.partial(smtp_send, sender_name=sender_name_of(config))
+        else:
+            self.send = sender_func
 
     def _channels(self) -> list[tuple[str, SmtpConfig, str]]:
         """(渠道名, 配置, 密码);凭据未配置的渠道跳过并告警(RR-05)。"""

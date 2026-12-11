@@ -165,7 +165,7 @@ def _mail_test() -> int:
     from . import paths
     from .config import load_config, ConfigError
     from .logsetup import setup_logging
-    from .notify.mailer import Mailer, smtp_send
+    from .notify.mailer import Mailer, smtp_send, sender_name_of
     from . import secrets
 
     log = setup_logging()
@@ -174,6 +174,7 @@ def _mail_test() -> int:
     except ConfigError as e:
         print(f"[配置错误] {e}")
         return exitcodes.ALERT
+    sender_name = sender_name_of(config)
     results = {}
     for name in ("smtp_primary", "smtp_secondary"):
         cfg = getattr(config, name)
@@ -187,9 +188,10 @@ def _mail_test() -> int:
         user, password = creds
         receiver = cfg.receiver or user
         ok = smtp_send(cfg, password, receiver, "bidwatch 测试邮件",
-                       "<p>bidwatch 真实测试邮件(D-20 上线门槛)。</p>", "bidwatch 真实测试邮件。")
+                       "<p>bidwatch 真实测试邮件(D-20 上线门槛)。</p>", "bidwatch 真实测试邮件。",
+                       sender_name=sender_name)
         results[name] = ok
-        print(f"[{'PASS' if ok else 'FAIL'}] {name} -> {receiver}")
+        print(f"[{'PASS' if ok else 'FAIL'}] {name} -> {receiver}(发件人显示名「{sender_name}」)")
     if not results:
         print("config.yaml 的 notify 段未配置任何 SMTP 通道。")
         return exitcodes.ALERT

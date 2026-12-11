@@ -146,6 +146,20 @@ def test_engine_dual_fail_exit3_and_spool(mail_env, tmp_path: Path, monkeypatch)
     assert payload["reason"] and payload["pending"]
 
 
+def test_build_message_sender_display_name():
+    """发件人显示名:RFC 2047 编码在邮件头里,解码后为「bidwatch 监控 <地址>」。"""
+    from email.header import decode_header, make_header
+
+    from bidwatch.config import SmtpConfig
+    from bidwatch.notify.mailer import DEFAULT_SENDER_NAME, build_message
+    cfg = SmtpConfig(provider="qq", host="smtp.qq.com", port=465, ssl=True,
+                     sender="a@qq.com", receiver="a@qq.com")
+    msg = build_message(cfg, "a@qq.com", "主题", "<p>x</p>", "x")
+    assert str(make_header(decode_header(msg["From"]))) == f"{DEFAULT_SENDER_NAME} <a@qq.com>"
+    raw = msg.as_string()
+    assert "=?utf-8?b?" in raw and "<a@qq.com>" in raw
+
+
 def test_agently_fallback_when_smtp_down_no_spam(mail_env, tmp_path: Path, monkeypatch):
     """D-22 单通道 SMTP + 过渡通道并存:SMTP 全挂时 agently 先行送达未送达的公告,
     公告仍待 SMTP 补发;agently 已送达的不再重发(防每轮刷屏)。"""

@@ -55,6 +55,7 @@ sites:
 notify:
   enabled: true           # 2026-12-11 上线:agently 过渡通道实测送达;SMTP 授权码就位后叠加为第二通道
   daily_report_with_slot: "08:30"   # 该槽随邮件发日报(FR-32)
+  sender_name: "bidwatch 监控"   # SMTP 发件人显示名(便于按发件人建收信规则)
   # 过渡通道(2026-12-11 上线启用):SMTP 授权码就位前的发信通道。
   # agently-cli 是 Volta CMD shim——必须配 agently_exe 全路径(裸名在任务计划环境 PATH 找不到,WinError 2);
   # 两阶段确认由引擎自动完成(监控日报发给机主本人,v1 验证的设计行为)。

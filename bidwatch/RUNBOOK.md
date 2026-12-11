@@ -26,11 +26,13 @@ python -m bidwatch auth set smtp_primary   # 交互输入(输入时不回显)
 python -m bidwatch auth set smtp_primary --code-file runtime\qq_code.txt
 #   文件通道(推荐):文件里一行账号、一行授权码,读取并校验成功后自动删除该明文文件;
 #   不经终端输入——隐藏式输入在部分终端里读不到内容。
-# 当前生效通道为 agently 过渡通道(auth login 已授权);
-# token 过期表现为 mail 阶段 auth 报错 → 重新 agently-cli auth login(链接发用户点击)
+# 当前:SMTP(QQ)是主通道;agently 是备援(auth login 已授权);
+# 备援报 auth 错误(令牌过期)→ 重新 agently-cli auth login(链接发用户点击)
 ```
 
 改词库/改站点开关:直接编辑 `config.yaml`,下一轮生效(FR-23);改词前建议 `vocab` 预演。
+
+邮件相关配置:发件人显示名 `notify.sender_name`(缺省「bidwatch 监控」);发信通道顺序为 SMTP 主通道(凭据在 DPAPI 库)→ agently 备援(`agently_interim`)。
 
 ## 3. 状态判读
 
