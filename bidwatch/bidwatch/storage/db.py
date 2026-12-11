@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS site_runs (
   error TEXT,
   window_start TEXT,
   pages INTEGER,
+  stop_reason TEXT,                 -- 翻页停止原因:翻完 / 增量停止 / 页数上限(N) / 请求失败
   PRIMARY KEY (run_id, site)
 );
 
@@ -111,6 +112,16 @@ def connect(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+_MIGRATIONS = (
+    "ALTER TABLE site_runs ADD COLUMN stop_reason TEXT",   # 翻页停止原因(FR-16、DATA-03)
+)
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(_SCHEMA)
+    for statement in _MIGRATIONS:   # 旧库补列;已加过时报重复列,忽略
+        try:
+            conn.execute(statement)
+        except sqlite3.OperationalError:
+            pass
     conn.commit()

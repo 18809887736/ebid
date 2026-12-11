@@ -24,7 +24,7 @@ import re
 from typing import AsyncIterator
 
 from . import http
-from .base import NoticeItem, SiteAdapter, SiteMeta
+from .base import NoticeItem, SiteAdapter, SiteMeta, StopNote
 from .normalize import norm_date, norm_time
 from .pdf_text import extract_pdf_text, pdf_lib_available
 from .registry import register
@@ -126,6 +126,8 @@ class CwemeAdapter(SiteAdapter):
         if use_window:
             log.info("时间窗取数 %s ~ %s(页上限 %d)", start_date, end_date, window.max_pages)
         for notice_type, messagetype in _CATEGORIES.items():
+            stop = StopNote(ctx, notice_type)
+            full = False
             for page_no in range(1, window.max_pages + 1):
                 try:
                     resp = http.http_post(
@@ -136,11 +138,14 @@ class CwemeAdapter(SiteAdapter):
                     )
                     if resp.status_code != 200:
                         log.warning("%s 接口 HTTP %s", notice_type, resp.status_code)
+                        stop.set(f"请求失败(HTTP {resp.status_code})")
                         break
                     items = parse_list_json(resp.text)
                 except Exception as e:
                     log.warning("%s 第 %d 页接口失败: %s", notice_type, page_no, e)
+                    stop.set("请求失败")
                     break
+                full = len(items) >= _LIMIT
                 log.info("%s 第 %d 页: %d 条", notice_type, page_no, len(items))
                 # FR-42 增量停止:整页均已扫描见过 → 本页照常产出后停止翻页(接口按发布时间倒序)
                 pairs = [((it.get("message_title") or "").strip(), detail_url(native_id_of(it), notice_type))
@@ -165,9 +170,12 @@ class CwemeAdapter(SiteAdapter):
                     )
                 if stop_incremental:
                     log.info("%s 增量停止: 第 %d 页整页已见", notice_type, page_no)
+                    stop.set("增量停止")
                     break
                 if len(items) < _LIMIT:
+                    stop.set("翻完")
                     break  # 该类翻完
+            stop.finish(full, window.max_pages)
 
     async def scrape_detail(self, ctx, url: str) -> str | None:
         """批次穿透用:详情接口的结构化字段 + PDF 正文。取不到返回 None(不进负缓存,下一轮重试,RR-06)。"""

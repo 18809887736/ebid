@@ -16,13 +16,14 @@ import re
 from typing import AsyncIterator
 
 from ..nodes import ego
-from .base import NoticeItem, SiteAdapter, SiteMeta
+from .base import NoticeItem, SiteAdapter, SiteMeta, StopNote
 from .normalize import norm_date, norm_time
 from .registry import register
 
 log = logging.getLogger("bidwatch.sites.chng")
 
 _BASE = "https://ec.chng.com.cn"
+_PAGE_SIZE = 20
 _RE_DEADLINE = re.compile(
     r"(递交截止时间|投标截止时间|报价截止时间|申请响应截止时间|响应文件递交截止时间|提交截止时间)"
     r"[：:]?\s*([0-9]{4}[-年][0-9]{1,2}[-月][0-9]{1,2}日?[ ]?[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)"
@@ -79,8 +80,11 @@ class ChngAdapter(SiteAdapter):
         by_page: dict[int, list[dict]] = {}
         for row in parse_ego_rows(result.rows):
             by_page.setdefault(int(row.get("_page") or 1), []).append(row)
+        stop = StopNote(ctx, "招标公告")
+        last_full = False
         for page_no in sorted(by_page):
             rows = by_page[page_no]
+            last_full = len(rows) >= _PAGE_SIZE
             items = []
             for row in rows:
                 rid = str(row.get("announcementId"))
@@ -107,7 +111,11 @@ class ChngAdapter(SiteAdapter):
                 yield it
             if fully_seen:
                 log.info("增量停止: 第 %d 页整页已见", page_no)
+                stop.set("增量停止")
                 break
+            if len(rows) < _PAGE_SIZE:
+                stop.set("翻完")   # 桥脚本在不满一页时就停了
+        stop.finish(last_full, max_pages)
 
     async def scrape_detail(self, ctx, url: str) -> str | None:
         return None   # 正文已随列表富化(content);独立详情页不在 ego 桥的采集范围内

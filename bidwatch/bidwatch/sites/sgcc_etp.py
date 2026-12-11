@@ -15,7 +15,7 @@ import logging
 from typing import AsyncIterator
 
 from . import http
-from .base import NoticeItem, SiteAdapter, SiteMeta
+from .base import NoticeItem, SiteAdapter, SiteMeta, StopNote
 from .normalize import norm_date, norm_time
 from .registry import register
 
@@ -95,16 +95,21 @@ class SgccEtpAdapter(SiteAdapter):
             log.warning("门户打开失败: %s", e)
             return
         for notice_type, menu in _MENUS.items():
+            stop = StopNote(ctx, notice_type)
+            full = False
             for page_no in range(1, window.max_pages + 1):
                 try:
                     resp = await _to_thread(http.http_post, self.session, _API, json=_list_body(menu, page_no))
                     if resp.status_code != 200:
                         log.warning("%s 接口 HTTP %s", notice_type, resp.status_code)
+                        stop.set(f"请求失败(HTTP {resp.status_code})")
                         break
                     items = parse_notice_list(resp.text)
                 except Exception as e:
                     log.warning("%s 第 %d 页接口失败: %s", notice_type, page_no, e)
+                    stop.set("请求失败")
                     break
+                full = len(items) >= _PAGE_SIZE
                 if page_no == 1:
                     log.info("%s 窗内总数 %s", notice_type, list_total(resp.text))
                 pairs = [((it.get("title") or "").strip(), detail_url(it, menu)) for it in items]
@@ -131,9 +136,12 @@ class SgccEtpAdapter(SiteAdapter):
                 log.info("%s 第 %d 页: %d 条", notice_type, page_no, count)
                 if stop_incremental:
                     log.info("%s 增量停止: 第 %d 页整页已见", notice_type, page_no)
+                    stop.set("增量停止")
                     break
                 if len(items) < _PAGE_SIZE:
+                    stop.set("翻完")
                     break   # 翻完
+            stop.finish(full, window.max_pages)
         await _to_thread(http.polite_sleep)
 
     async def scrape_detail(self, ctx, url: str) -> str | None:

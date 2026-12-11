@@ -45,8 +45,8 @@ def build_status(conn: sqlite3.Connection, recent_rounds: int = 5) -> list[str]:
         sc = sites.get(h["site"])
         label = (sc.name if sc else h["site"]) + ("(灰度)" if sc is not None and sc.gray else "")
         s = conn.execute(
-            "SELECT s.status, s.scanned, s.matched, s.new, s.error, r.started_at FROM site_runs s "
-            "JOIN runs r ON r.run_id = s.run_id WHERE s.site=? ORDER BY s.rowid DESC LIMIT 1",
+            "SELECT s.status, s.scanned, s.matched, s.new, s.error, r.started_at, s.stop_reason "
+            "FROM site_runs s JOIN runs r ON r.run_id = s.run_id WHERE s.site=? ORDER BY s.rowid DESC LIMIT 1",
             (h["site"],)).fetchone()
         if s is None:
             lines.append(f"  {label}: 还没有采集记录")
@@ -55,6 +55,8 @@ def build_status(conn: sqlite3.Connection, recent_rounds: int = 5) -> list[str]:
         err = f"  ⚠ {str(s['error'])[:70]}" if s["error"] else ""
         lines.append(f"  {label}: {s['status']},扫描 {s['scanned']},命中 {s['matched']},新增 {s['new']},"
                      f"采集于 {s['started_at'][5:16].replace('T', ' ')}{fail}{err}")
+        if s["stop_reason"]:
+            lines.append(f"      停止原因: {s['stop_reason'][:150]}")
 
     counts = {r["status"]: r["n"] for r in conn.execute(
         "SELECT status, COUNT(*) n FROM notices GROUP BY status")}

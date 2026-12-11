@@ -17,7 +17,7 @@ import logging
 from typing import AsyncIterator
 
 from ..nodes.local import LocalBrowser
-from .base import NoticeItem, SiteAdapter, SiteMeta
+from .base import NoticeItem, SiteAdapter, SiteMeta, StopNote
 from .normalize import norm_date, norm_time
 from .pdf_text import raw_and_compact
 from .registry import register
@@ -127,6 +127,9 @@ class SgccEcpAdapter(SiteAdapter):
         self.menu_id: str = (config or {}).get("menu_id") or _MENU_ID
 
     async def scrape_list(self, ctx, window) -> AsyncIterator[NoticeItem]:
+        max_pages = max(1, int(window.max_pages))
+        stop = StopNote(ctx, "招标公告")
+        full = False
         async with LocalBrowser(headless=self.headless) as lb:
             page = await lb.new_page()
             try:
@@ -134,21 +137,25 @@ class SgccEcpAdapter(SiteAdapter):
             except Exception:
                 pass   # SPA 加载事件可能不齐,以接口结果为准
             await page.wait_for_timeout(6000)
-            for page_no in range(1, max(1, int(window.max_pages)) + 1):
+            for page_no in range(1, max_pages + 1):
                 try:
                     status, text = await page.evaluate(_POST_JS, [_LIST_API, list_body(page_no, menu=self.menu_id)])
                 except Exception as e:
                     log.warning("国网列表接口第 %d 页请求失败: %s", page_no, e)
+                    stop.set("请求失败")
                     break
                 if status != 200:
                     log.warning("国网列表接口第 %d 页 HTTP %s", page_no, status)
+                    stop.set(f"请求失败(HTTP {status})")
                     break
                 try:
                     data = json.loads(text)
                 except (json.JSONDecodeError, ValueError):
                     log.warning("国网列表接口第 %d 页返回非 JSON", page_no)
+                    stop.set("请求失败(返回非 JSON)")
                     break
                 rows = extract_rows([data])
+                full = len(rows) >= _PAGE_SIZE
                 if page_no == 1:
                     log.info("国网列表: 本页 %d 条 / 该类目总数 %s", len(rows),
                              (data.get("resultValue") or {}).get("count"))
@@ -157,8 +164,10 @@ class SgccEcpAdapter(SiteAdapter):
                     if fields:
                         yield NoticeItem(site=self.meta.name, notice_type="招标公告", **fields)
                 if len(rows) < _PAGE_SIZE:
+                    stop.set("翻完")
                     break   # 翻完
                 await page.wait_for_timeout(1500)   # 礼貌间隔(01 §3)
+        stop.finish(full, max_pages)
 
     async def scrape_detail(self, ctx, url: str) -> str | None:
         """详情页文本(2026-12-11 实测:页面上只有标题与项目元信息,招标内容在附件里,附件须登录才能下载——

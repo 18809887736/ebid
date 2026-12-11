@@ -41,6 +41,7 @@ class SiteOutcome:
     skipped_seen: int = 0
     skipped_negcache: int = 0
     deadline_changes: int = 0
+    stop_reasons: list[str] = field(default_factory=list)   # 各类目的翻页停止原因(FR-16、DATA-03)
     detail_fail: int = 0
     pages: int = 0
     error: str | None = None
@@ -113,13 +114,15 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
         codes: list[int] = []
         for sc in targets:
             # FR-42 增量停止:适配器可经 ctx 询问"已扫描见过"的条目(scan_seen 表)
+            stops: list[str] = []   # 适配器回报的翻页停止原因(FR-16、DATA-03)
             site_ctx = {
                 "scan_new": lambda items, _s=sc.key: repo.scan_seen_new_count(conn, _s, items),
                 "scan_add": lambda items, _s=sc.key: repo.scan_seen_add(conn, _s, items),
                 "pen_words": list(matcher.batch_penetrate),   # ego 桥等需要在采集端判断穿透词的适配器用
+                "note_stop": stops.append,
             }
             outcome = _run_site(conn, sc, matcher, config, from_date, first_run,
-                                ctx=site_ctx, run_id=run_id)
+                                ctx=site_ctx, run_id=run_id, stops=stops)
             outcomes.append(outcome)
             if outcome.alerting():
                 codes.append(exitcodes.ALERT)
@@ -347,7 +350,7 @@ def _check_watchdog_heartbeat(conn) -> str | None:
 
 def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
               from_date: str | None, first_run: bool, ctx: dict | None = None,
-              run_id: str | None = None) -> SiteOutcome:
+              run_id: str | None = None, stops: list[str] | None = None) -> SiteOutcome:
     out = SiteOutcome(key=sc.key)
     try:
         adapter_cls = registry.get_adapter(sc.key)
@@ -398,16 +401,29 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
     out.scanned = len(items)
     out.pages = window.max_pages if items else 0
 
+    out.stop_reasons = sorted(set(stops or []))
     if not items:
-        out.status = "empty"   # 真空窗;blocked/error 才算失败(§9.1)
+        failed = [r for r in out.stop_reasons if "请求失败" in r]
+        if failed:
+            # 一条都没取到,原因是请求失败:这不是真空窗(RR-08),按失败计
+            out.status = "error"
+            out.error = "取数失败: " + "; ".join(failed)[:200]
+        else:
+            out.status = "empty"   # 真空窗;blocked/error 才算失败(§9.1)
         _write_site_run(conn, run_id, window, out)
-        repo.health_update(conn, sc.key, ok=True, status="empty")
+        repo.health_update(conn, sc.key, ok=(out.status == "empty"), status=out.status)
         return out
 
     now_dt = datetime.now()
     span_cutoff = now_dt - timedelta(days=config.pub_date_span_days)
-    seen_before = 0
+    oldest_pub = None   # 本轮取到的最旧发布日期(过滤之前的全部条目),用于判断页数上限是否切掉了窗口
     for item in items:
+        if item.pub_date:
+            try:
+                d = datetime.fromisoformat(item.pub_date[:10]).date()
+                oldest_pub = d if oldest_pub is None or d < oldest_pub else oldest_pub
+            except ValueError:
+                pass
         # 内容安全(NFR-16、NFR-17,红线):公告内容一律视为不可信数据——
         # 标题去控制字符并限长;链接按站点白名单校验,不合格的回退为该站入口页;正文去控制字符并限长
         item.title = safety.clean_text(item.title)
@@ -504,9 +520,30 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
         out.new += 1
 
     out.status = "ok"
+    failed = [r for r in out.stop_reasons if "请求失败" in r]
+    limited = [r for r in out.stop_reasons if "页数上限" in r]
+    if failed:
+        # 部分类目没取到:可能漏采,日报里带 ⚠(FR-16)
+        out.status = "partial"
+        out.error = "部分类目取数失败: " + "; ".join(failed)[:200]
+    elif limited and _limit_cuts_window(oldest_pub, window):
+        # 到了页数上限,而已取到的最旧一条仍晚于窗口起点:窗口内更早的公告没被翻到(FR-16)
+        out.status = "partial"
+        out.error = "到达页数上限且可能漏采(最旧一条 {} 仍晚于窗口起点 {}): {}".format(
+            oldest_pub, window.start.date(), "; ".join(limited)[:160])
     _write_site_run(conn, run_id, window, out)
-    repo.health_update(conn, sc.key, ok=True, status="ok")
+    repo.health_update(conn, sc.key, ok=True, status=out.status)
     return out
+
+
+def _limit_cuts_window(oldest_pub, window) -> bool:
+    """页数上限是否真的切掉了窗口内的公告。已取到的最旧公告不晚于窗口起点 → 窗口已覆盖,不算。"""
+    if oldest_pub is None:
+        return True   # 取到的公告都没有日期:无法证明窗口已覆盖,保守按可能漏采处理
+    try:
+        return oldest_pub > window.start.date()
+    except Exception:
+        return True
 
 
 def _adapter_config(sc: SiteConfig, config: AppConfig) -> dict:
@@ -526,11 +563,11 @@ def _write_site_run(conn, run_id, window, out: SiteOutcome) -> None:
     try:
         conn.execute(
             """INSERT OR REPLACE INTO site_runs
-               (run_id, site, ok, scanned, matched, new, status, error, window_start, pages)
-               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+               (run_id, site, ok, scanned, matched, new, status, error, window_start, pages, stop_reason)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
             (run_id, out.key, int(out.status in ("ok", "empty")), out.scanned, out.matched, out.new,
              out.status, out.error, window.start.isoformat(timespec="seconds") if window else None,
-             out.pages),
+             out.pages, "; ".join(out.stop_reasons)[:400] or None),
         )
         conn.commit()
     except Exception:

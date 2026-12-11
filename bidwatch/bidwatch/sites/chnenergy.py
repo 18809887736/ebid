@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import AsyncIterator
 
 from . import http
-from .base import NoticeItem, SiteAdapter, SiteMeta
+from .base import NoticeItem, SiteAdapter, SiteMeta, StopNote
 from .registry import register
 
 log = logging.getLogger("bidwatch.sites.chnenergy")
@@ -24,6 +24,7 @@ _ROW_RE = re.compile(
     r'[^>]*title="(?P<title>[^"]+)"'
 )
 _TAG_RE = re.compile(r"<[^>]+>")
+_PAGE_SIZE = 30
 
 
 def parse_rows(html: str) -> list[tuple[str, str, str, str]]:
@@ -50,20 +51,26 @@ class ChnenergyAdapter(SiteAdapter):
         scan_add = (ctx or {}).get("scan_add")
         for notice_type, code in CATEGORIES.items():
             pages = window.max_pages  # 无时间查询:常规 3 页,补漏日加深到 10 页
+            stop = StopNote(ctx, notice_type)
+            full = False
             for page_no in range(1, pages + 1):
                 page_url = f"{_BASE}/bidweb/001/{code}/" + ("moreinfo.html" if page_no == 1 else f"{page_no}.html")
                 try:
                     resp = http.http_get(self.session, page_url)
                     if resp.status_code != 200:
                         log.warning("%s 列表页 HTTP %s(%s)", notice_type, resp.status_code, page_url)
+                        stop.set(f"请求失败(HTTP {resp.status_code})")
                         break
                 except Exception as e:
                     log.warning("%s 列表页请求失败(%s): %s", notice_type, page_url, e)
+                    stop.set("请求失败")
                     break
                 rows = parse_rows(resp.text)
+                full = len(rows) >= _PAGE_SIZE
                 # FR-42 增量停止:整页均已扫描见过 → 停止翻页(站点按日期倒序,语义安全)。
                 # 本页条目仍照常产出(引擎去重吸收),扫描量如实上报。
                 pairs = [(t, _BASE + h) for t, _, _, h in rows]
+                new = 0
                 if scan_new and rows:
                     new = scan_new(pairs)
                     if scan_add:
@@ -74,15 +81,17 @@ class ChnenergyAdapter(SiteAdapter):
                         native_id=nid, title=title,
                         url=_BASE + href, pub_date=pub,
                     )
-                stop_incremental = bool(scan_new and rows and new == 0)
                 count = len(rows)
                 log.info("%s 第 %d 页: %d 条(增量新增 %s)", notice_type, page_no, count,
                          new if scan_new else "未启用")
-                if stop_incremental:
+                if scan_new and rows and new == 0:
                     log.info("%s 增量停止: 第 %d 页整页已见", notice_type, page_no)
+                    stop.set("增量停止")
                     break
                 if count == 0:
+                    stop.set("翻完")
                     break  # 该类翻完
+            stop.finish(full, pages)
 
     async def scrape_detail(self, ctx, url: str) -> str | None:
         try:

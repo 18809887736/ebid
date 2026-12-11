@@ -59,3 +59,27 @@ class SiteAdapter(ABC):
     @abstractmethod
     async def scrape_detail(self, ctx, url: str) -> str | None:
         """详情正文,供批次穿透(FR-19);失败返回 None(不进负缓存,RR-06),由引擎下一轮重试。"""
+
+
+class StopNote:
+    """翻页停止原因的记录与回报(FR-16、DATA-03)。每个类目一个。
+
+    用法:循环里各处 break 之前 set(...);循环结束后 finish(最后一页是否满页, 页上限)——
+    没设置过原因时按最后一页满不满推断成「翻完」或「页数上限(N)」。引擎把它记进 site_runs.stop_reason,
+    并在「到达页数上限且可能漏采」或「请求失败」时把该标本轮标成 partial。
+    """
+
+    def __init__(self, ctx, label: str):
+        self._report = (ctx or {}).get("note_stop")
+        self.label = label
+        self.reason: str | None = None
+
+    def set(self, reason: str) -> None:
+        self.reason = reason
+
+    def finish(self, last_page_full: bool, max_pages: int) -> str:
+        if self.reason is None:
+            self.reason = f"页数上限({max_pages})" if last_page_full else "翻完"
+        if self._report:
+            self._report(f"{self.label}:{self.reason}")
+        return self.reason

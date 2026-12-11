@@ -39,6 +39,8 @@ python -m bidwatch auth set smtp_primary --code-file runtime\qq_code.txt
 
 - `mail_status`: idle(本轮无可发内容)/ sent(已配置渠道全部成功)/ partial(部分成功,缺口自动补发)/ dual_fail(全失败:spool 落盘+toast+退出码 3;若启用了 agently 备援,未送达公告已先行发出)/ no_channels(通知已开启却没有可用邮件通道:按邮件故障处理,退出码 3 加桌面提醒)/ skipped(通知关闭)。
 - 站点 status:`ok` 正常;`empty` 真空窗(0 条属正常,不计失败);`blocked` 疑似被站点的防护或验证页拦住;`error` 请求或解析报错;`partial` 部分失败可能漏采。
+- `partial`(日报里带 ⚠,不算失败):部分类目取数请求失败;或到达页数上限、而已取到的最旧公告仍晚于窗口起点(可能漏采)。
+  `status` 会列出每个类目的停止原因(翻完 / 增量停止 / 页数上限 / 请求失败)。
 - 站点告警:同一站连续 2 轮 `blocked`/`error` 后发一封站点告警邮件(同一站 24 小时至多一封),恢复时发一封恢复通知。
 - pending 积压:邮件通道恢复后下一轮自动补发;>24h 看门狗会 toast。
 - 正文未获取:站点没有可读正文时(国网),标题只含批次穿透词的公告照常通知,「命中」一栏写作「某某词|正文未获取」。

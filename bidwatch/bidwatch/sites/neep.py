@@ -17,7 +17,7 @@ import re
 from typing import AsyncIterator
 
 from . import http
-from .base import NoticeItem, SiteAdapter, SiteMeta
+from .base import NoticeItem, SiteAdapter, SiteMeta, StopNote
 from .normalize import norm_date, norm_time
 from .registry import register
 
@@ -88,15 +88,18 @@ class NeepAdapter(SiteAdapter):
         for notice_type, cats in _CATEGORIES.items():
             for api_type, label in cats:
                 for kw in self.keywords:
+                    keyword_stop = None
                     for page_no in (1, 2, 3):   # 单词最多看 3 页(按时间倒序,整页已见即停)
                         try:
                             resp = query(self.session, kw, api_type, page_no)
                             if resp.status_code != 200:
                                 log.warning("%s 关键词=%s HTTP %s", label, kw, resp.status_code)
+                                keyword_stop = f"请求失败(HTTP {resp.status_code})"
                                 break
                             rows = parse_list_jsonp(resp.text)
                         except Exception as e:
                             log.warning("%s 关键词=%s 第 %d 页失败: %s", label, kw, page_no, e)
+                            keyword_stop = "请求失败"
                             break
                         if page_no == 1:
                             log.info("%s 关键词=%s: %d 条", label, kw, len(rows))
@@ -126,6 +129,11 @@ class NeepAdapter(SiteAdapter):
                             )
                         if stop_incremental or len(rows) < _PAGE_SIZE:
                             break
+                    else:
+                        # 三页都取满且都不是整页已见:该关键词的结果被页数上限截断(FR-16)
+                        keyword_stop = "页数上限(3)"
+                    if keyword_stop:
+                        StopNote(ctx, f"{label}/{kw}").set(keyword_stop).finish(True, 3)
 
     async def scrape_detail(self, ctx, url: str) -> str | None:
         """公开静态详情页 → 去标签文本;失败返回 None(不进负缓存,RR-06)。"""

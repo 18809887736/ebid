@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import AsyncIterator
 
@@ -380,3 +380,69 @@ def test_untrusted_content_is_sanitised_and_urls_whitelisted(env, monkeypatch):
     assert rows["d1"] == ("AVC 系统招标公告", "http://fake")
     assert rows["d2"] == ("AGC 公告", "http://fake")
     assert rows["d3"] == ("AVC", "http://fake/d3")
+
+
+def _stop_reporting_adapter(notice_text: str, pub_date: str):
+    class StopAdapter(FakeAdapter):
+        async def scrape_list(self, ctx, window):   # type: ignore[override]
+            yield NoticeItem(site="fake", notice_type="招标公告", native_id="s1",
+                             title="AVC 公告", url="http://fake/s1", pub_date=pub_date)
+            if notice_text:
+                ((ctx or {}).get("note_stop") or (lambda text: None))(notice_text)
+
+    return StopAdapter
+
+
+def test_page_limit_is_reported_only_when_it_cuts_the_window(env, monkeypatch):
+    """FR-16:到达页数上限且窗口内更早的公告没翻到 → partial(日报带 ⚠);
+    翻到的公告已早于窗口起点 → 窗口已覆盖,不算漏采。停止原因记进 site_runs。"""
+    conn = sqlite3.connect(paths.DB_PATH)
+    db.init_schema(conn)
+    conn.close()
+    today = datetime.now().strftime("%Y-%m-%d")
+    week_ago = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d")
+
+    monkeypatch.setitem(registry._REGISTRY, "fake", _stop_reporting_adapter("招标公告:页数上限(3)", today))
+    engine.run_round(config=env, trigger="manual")
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT status, stop_reason, error FROM site_runs ORDER BY rowid DESC LIMIT 1").fetchone()
+    assert row["status"] == "partial" and row["stop_reason"] == "招标公告:页数上限(3)"
+    assert "可能漏采" in row["error"]
+    conn.execute("DELETE FROM notices")
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setitem(registry._REGISTRY, "fake", _stop_reporting_adapter("招标公告:页数上限(3)", week_ago))
+    engine.run_round(config=env, trigger="manual")
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    assert conn.execute("SELECT status FROM site_runs ORDER BY rowid DESC LIMIT 1").fetchone()[0] == "ok"
+    conn.close()
+
+
+def test_failed_category_request_is_not_a_quiet_day(env, monkeypatch):
+    """RR-08/FR-16:请求失败不能被当成真空窗。有条目但部分类目失败 → partial(日报带 ⚠);
+    一条都没取到、原因是请求失败 → error,计入连续失败。"""
+    monkeypatch.setitem(registry._REGISTRY, "fake", _stop_reporting_adapter("招标公告:请求失败(HTTP 502)", "2026-12-10"))
+    assert engine.run_round(config=env, trigger="manual") == 0
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT status, error FROM site_runs ORDER BY rowid DESC LIMIT 1").fetchone()
+    assert row["status"] == "partial" and "请求失败" in row["error"]
+    conn.close()
+
+    class NothingAdapter(FakeAdapter):
+        async def scrape_list(self, ctx, window):   # type: ignore[override]
+            ((ctx or {}).get("note_stop") or (lambda text: None))("招标公告:请求失败(HTTP 502)")
+            if False:
+                yield
+
+    monkeypatch.setitem(registry._REGISTRY, "fake", NothingAdapter)
+    assert engine.run_round(config=env, trigger="manual") == 2   # 站点失败:退出码 2
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT status, error FROM site_runs ORDER BY rowid DESC LIMIT 1").fetchone()
+    assert row["status"] == "error" and "请求失败" in row["error"]
+    assert conn.execute("SELECT consec_fail FROM site_health WHERE site='fake'").fetchone()[0] == 1
+    conn.close()
