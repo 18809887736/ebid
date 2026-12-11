@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import smtplib
 import ssl
@@ -80,8 +81,11 @@ def agently_send(receiver: str, subject: str, html_part: str, exe: str | None = 
 
     def _run(with_token: str | None) -> dict:
         cmd = list(base) + (["--confirmation-token", with_token] if with_token else [])
+        # agently-cli 按 AGENTLY_WORKSPACE 隔离令牌存储(未设时靠 CLAUDECODE 等变量探测)——
+        # 任务计划的干净环境探测不到,显式对齐 auth login 时的 claude 工作区
+        env = {**os.environ, "AGENTLY_WORKSPACE": "claude"}
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=90, cwd=str(paths.PACKAGE_ROOT))
+                              errors="replace", timeout=90, cwd=str(paths.PACKAGE_ROOT), env=env)
         try:
             return json.loads(proc.stdout or "{}")
         except json.JSONDecodeError:
