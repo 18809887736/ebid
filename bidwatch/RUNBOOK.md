@@ -55,7 +55,19 @@ python -m bidwatch auth set smtp_primary --code-file runtime\qq_code.txt
 - 每日首轮自动 `VACUUM INTO runtime/backup/bidwatch-YYYYMMDD.db`,保留 14 份。
 - 恢复:停轮次(锁自然释放)→ 用备份覆盖 `runtime/bidwatch.db` → `doctor` 验证。
 
-## 6. 已知限制(诚实清单)
+## 6. 新站点上线(灰度)
+
+站点接入流程见 `docs/requirements/03` §10。配置里打开一个新站时同时加 `gray: true`:
+
+```yaml
+  sgcc_etp:   { name: "国网电工交易专区", enabled: true, gray: true, url: "https://sgccetp.com.cn/" }
+```
+
+- 灰度期间该站的命中只记录为 `gray` 状态,不进待发队列、不发信;日报里仍能看到它的扫描数和命中数。
+- 查看灰度命中:`python -m bidwatch history --status gray --site <站点代号>`;用 `vocab` 预演词库效果。
+- 观察至少 3 天(覆盖一次空窗和一次故障)后,把 `gray` 改成 `false`(或删掉)即转正:之后的新命中正常发信;灰度期间已记录的命中不补发。
+
+## 7. 已知限制(诚实清单)
 
 - cdt-ec 门户=逐词查询(10 词),无全量翻页;agently 令牌过期需重新 auth login;
 - 华电静态列表只含最新 ~10-30 条,补漏深翻不可用(SITE-12/SITE-14 等 SITE 项见 docs/requirements/03);

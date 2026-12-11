@@ -297,7 +297,12 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
             continue
 
         out.matched += 1
-        status = "baselined" if first_run else "pending"
+        if first_run:
+            status = "baselined"
+        elif sc.gray:
+            status = "gray"   # 灰度站只记录不发信;转正后新命中才进待发队列(已记录的不补发)
+        else:
+            status = "pending"
         repo.save_notice(
             conn, site=item.site, notice_type=item.notice_type, native_id=item.native_id,
             title=item.title, url=item.url, pub_date=item.pub_date, deadline=item.deadline,

@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     p_h = sub.add_parser("history", help="只读检索历史公告/导出 CSV(OPS-11)")
     p_h.add_argument("--kw", default="")
     p_h.add_argument("--site", default="")
-    p_h.add_argument("--status", default="", choices=["", "pending", "notified", "baselined"])
+    p_h.add_argument("--status", default="", choices=["", "pending", "notified", "baselined", "gray"])
     p_h.add_argument("--days", type=int, default=None)
     p_h.add_argument("--limit", type=int, default=50)
     p_h.add_argument("--export", default=None, help="导出 CSV 路径")

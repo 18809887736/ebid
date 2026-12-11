@@ -32,7 +32,7 @@ def query_notices(db_path: Path | None = None, *, kw: str = "", site: str = "",
     if site:
         clauses.append("site = ?")
         args.append(site)
-    if status in ("pending", "notified", "baselined"):
+    if status in ("pending", "notified", "baselined", "gray"):
         clauses.append("status = ?")
         args.append(status)
     if days:

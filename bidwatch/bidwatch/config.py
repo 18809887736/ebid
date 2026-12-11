@@ -24,6 +24,7 @@ class SiteConfig:
     url: str
     enabled: bool
     node: str = "local"
+    gray: bool = False   # 灰度:命中只记录(status=gray)不发信,新站点接入流程 03 §10 第 5 步
 
 
 @dataclass(frozen=True)
@@ -92,6 +93,7 @@ def load_config(path: Path) -> AppConfig:
             url=str(s["url"]),
             enabled=bool(s.get("enabled", False)),
             node=str(s.get("node", "local")),
+            gray=bool(s.get("gray", False)),
         )
 
     notify = raw.get("notify") or {}

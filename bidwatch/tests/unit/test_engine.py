@@ -116,3 +116,23 @@ def test_second_run_marks_pending(env, tmp_path: Path):
 def test_window_override_from_date(env):
     code = engine.run_round(config=env, trigger="manual", from_date="2026-11-01")
     assert code == 0
+
+
+def test_gray_site_records_but_never_pends(env):
+    """03 §10 第 5 步:灰度站(sites.<key>.gray)的命中只记录为 gray,不进待发队列、不发信。"""
+    from bidwatch.config import AppConfig, SiteConfig
+    engine.run_round(config=env, trigger="manual")            # 首轮基线
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.execute("DELETE FROM notices")
+    conn.commit()
+    conn.close()
+    gray = AppConfig(schedule_runs=["08:30"], pub_date_span_days=30, include=["avc", "agc"],
+                     batch_penetrate=["二次设备"], exclude=["保洁"],
+                     sites={"fake": SiteConfig(key="fake", name="假站", url="http://fake",
+                                               enabled=True, gray=True)})
+    assert engine.run_round(config=gray, trigger="scheduled", slot="afternoon") == 0
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    assert {r["status"] for r in conn.execute("SELECT status FROM notices")} == {"gray"}
+    assert conn.execute("SELECT COUNT(*) FROM notices WHERE status='pending'").fetchone()[0] == 0
+    conn.close()
