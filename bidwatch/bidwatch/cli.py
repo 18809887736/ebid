@@ -234,7 +234,11 @@ def _auth(cmd: str, channel: str | None) -> int:
             print("密码为空,取消")
             return exitcodes.ALERT
         secrets.store_password(channel, user, password)
-        print(f"{channel} 凭据已写入 DPAPI 库(runtime/secrets.json,gitignored)")
+        store_path = paths.RUNTIME_DIR / "secrets.json"
+        if not store_path.exists():
+            print(f"[FAIL] 写入后文件仍不存在: {store_path}(请把本行与上面的报错发给我)")
+            return exitcodes.ALERT
+        print(f"[OK] {channel} 凭据已写入: {store_path}")
         return exitcodes.OK
 
     print(f"未知 auth 子命令: {cmd}")

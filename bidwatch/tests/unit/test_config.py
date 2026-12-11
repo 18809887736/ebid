@@ -15,7 +15,9 @@ def test_load_real_repo_config():
     assert "AVC" in cfg.include and "二次设备" in cfg.batch_penetrate and "保洁" in cfg.exclude
     assert cfg.schedule_runs == ["08:30", "14:30"]
     assert cfg.pub_date_span_days == 30
-    assert cfg.enabled_sites() == []          # P0 全部停用,上线灰度再逐站打开
+    # 上线态(D-18 灰度配置):一期 5 站启用,sgcc_etp/二期站停用
+    assert {s.key for s in cfg.enabled_sites()} == {"chnenergy", "cweme", "chdtp", "sgcc", "cdt_portal"}
+    assert cfg.notify_enabled is True   # 灰度完成,通知已开(2026-12-11 上线)
     assert set(cfg.sites) >= {"chnenergy", "cweme", "chdtp", "sgcc", "sgcc_etp", "cdt_portal"}
     assert cfg.sites["cdt_portal"].node == "ego"
     assert find_credential_violations(cfg.raw) == []   # 红线:配置无凭据

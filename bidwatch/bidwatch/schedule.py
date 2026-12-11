@@ -45,7 +45,8 @@ def build_ps(task: dict) -> str:
         f"{trigger} "
         f"$a = New-ScheduledTaskAction -Execute '{python}' -Argument '-m bidwatch {task['args']}' "
         f"-WorkingDirectory '{workdir}'; "
-        f"$s = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun {limit}; "
+        f"$s = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun "
+        f"-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries {limit}; "
         f"Register-ScheduledTask -TaskName '{task['name']}' -Action $a -Trigger $t -Settings $s -Force | Out-Null"
     )
 

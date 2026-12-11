@@ -182,7 +182,7 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
 
     adapter = adapter_cls(_adapter_config(sc, config))
     # ego 类适配器逐词查询用当前词库(手动 --kw 已反映在 matcher.include,FR-07)
-    if getattr(adapter, "keywords", None) is None and hasattr(adapter, "keywords"):
+    if hasattr(adapter, "keywords") and not getattr(adapter, "keywords", None):
         adapter.keywords = list(matcher.include[:10])
     meta = adapter.meta
 

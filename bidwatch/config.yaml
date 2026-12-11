@@ -41,19 +41,19 @@ keywords:
 # 站点开关(FR-08)。一期 5 站按 D-18,但 bidwatch 尚未完成标定灰度,
 # 全部保持 enabled:false,上线灰度时逐站打开(03 §10 接入流程)。
 sites:
-  chnenergy:  { name: "国能E招",            enabled: false, url: "http://www.chnenergybidding.com.cn" }
-  cweme:      { name: "大唐集团电商(犀维)",  enabled: false, url: "https://www.cweme.cn" }
-  chdtp:      { name: "华电集团电商",        enabled: false, url: "https://www.chdtp.com/pages/wzglS/cgxx/caigou.jsp?cgtype=4" }
-  sgcc:       { name: "国家电网ECP2.0",     enabled: false, url: "https://ecp.sgcc.com.cn" }
+  chnenergy:  { name: "国能E招",            enabled: true, url: "http://www.chnenergybidding.com.cn" }
+  cweme:      { name: "大唐集团电商(犀维)",  enabled: true, url: "https://www.cweme.cn" }
+  chdtp:      { name: "华电集团电商",        enabled: true, url: "https://www.chdtp.com/pages/wzglS/cgxx/caigou.jsp?cgtype=4" }
+  sgcc:       { name: "国家电网ECP2.0",     enabled: true, url: "https://ecp.sgcc.com.cn" }
   sgcc_etp:   { name: "国网电工交易专区",    enabled: false, url: "https://sgccetp.com.cn/" }   # SITE-14 实测通过后启用
-  cdt_portal: { name: "大唐cdt-ec门户",     enabled: false, url: "https://www.cdt-ec.com/notice/moreController/toMore?globleType=0", node: "ego" }
+  cdt_portal: { name: "大唐cdt-ec门户",     enabled: true, url: "https://www.cdt-ec.com/notice/moreController/toMore?globleType=0", node: "ego" }
   # 二期(D-18):espic / chng / neep,见 docs/design/架构设计.md §15
   espic:      { name: "国电投电能易购",      enabled: false, url: "https://ebid.espic.com.cn/", node: "ssh_linux" }
   chng:       { name: "华能集团电商",        enabled: false, url: "https://ec.chng.com.cn" }
   neep:       { name: "国家能源e购",        enabled: false, url: "https://www.neep.shop/" }
 
 notify:
-  enabled: false          # 灰度期只记录不发信(03 §10);开通知前置条件见设计稿 §14
+  enabled: true          # 灰度期只记录不发信(03 §10);开通知前置条件见设计稿 §14
   daily_report_with_slot: "08:30"   # 该槽随邮件发日报(FR-32)
   smtp_primary:   { provider: "qq",  host: "smtp.qq.com",   port: 465, ssl: true, sender: "", receiver: "" }
   smtp_secondary: { provider: "163", host: "smtp.163.com",  port: 465, ssl: true, sender: "", receiver: "" }
