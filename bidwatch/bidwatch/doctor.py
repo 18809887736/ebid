@@ -43,11 +43,26 @@ def run_doctor(ego_smoke: bool = False) -> int:
     except ConfigError as e:
         checks.append(("FAIL", "配置加载", str(e)))
 
-    # 凭据在位(RR-05 前置)
+    # 凭据在位(RR-05 前置);config 未配置的渠道不检查(D-22:单通道 QQ)
+    import shutil as _sh
     for name in ("smtp_primary", "smtp_secondary"):
+        if cfg is not None and getattr(cfg, name, None) is None:
+            continue
         has = secrets.load_password(name) is not None
         checks.append(("PASS" if has else "WARN", f"凭据 {name}",
                        "已存(DPAPI)" if has else "未配置——auth set " + name))
+    # 实际承担发信的过渡通道:可执行必须可达(任务计划环境无 Volta PATH,须全路径)
+    notify_cfg = raw_cfg.get("notify") or {}
+    if notify_cfg.get("agently_interim"):
+        exe = notify_cfg.get("agently_exe") or "agently-cli"
+        if "/" in exe or "\\" in exe:
+            exists = Path(exe).exists()
+        else:
+            exists = bool(_sh.which(exe))
+        checks.append(("PASS" if exists else "FAIL", "agently 过渡通道",
+                       f"已启用(当前发信通道),可执行 {exe}" if exists else f"找不到可执行 {exe}"))
+        if not (notify_cfg.get("agently_receiver") or "").strip():
+            checks.append(("FAIL", "agently 收件人", "notify.agently_receiver 为空"))
 
     try:
         paths.ensure_runtime_dirs()

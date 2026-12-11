@@ -146,6 +146,35 @@ def test_engine_dual_fail_exit3_and_spool(mail_env, tmp_path: Path, monkeypatch)
     assert payload["reason"] and payload["pending"]
 
 
+def test_agently_fallback_when_smtp_down_no_spam(mail_env, tmp_path: Path, monkeypatch):
+    """D-22 单通道 SMTP + 过渡通道并存:SMTP 全挂时 agently 先行送达未送达的公告,
+    公告仍待 SMTP 补发;agently 已送达的不再重发(防每轮刷屏)。"""
+    import bidwatch.notify.mailer as mailer_mod
+    cfg = Cfg(raw={"notify": {"agently_interim": True, "agently_receiver": "me@qq.com"}})
+    conn = db.connect(paths.DB_PATH)
+    db.init_schema(conn)
+    repo.save_notice(conn, site="fake", notice_type="招标公告", native_id="f1",
+                     title="AVC 公告", url="http://fake/f1")
+    monkeypatch.setattr(Mailer, "_channels",
+                        lambda self: [("smtp_primary", self.config.smtp_primary, "pw")])
+    calls: list[str] = []
+
+    def fake_agently(receiver, subject, html_part, exe=None):
+        calls.append(receiver)
+        return True
+    monkeypatch.setattr(mailer_mod, "agently_send", fake_agently)
+
+    m = Mailer(cfg, conn, sender_func=lambda *a, **k: False)   # SMTP 全部失败
+    status, dual_fail, results = m.send_pending()
+    assert status == "dual_fail" and dual_fail is True      # SMTP 故障照常上报(spool/toast/退出码 3)
+    assert calls == ["me@qq.com"]                            # 备援已先行送达
+    assert repo.delivered_keys(conn, "agently", "me@qq.com")  # 台账有记录
+    assert repo.get_pending(conn)                            # 公告仍待发,等 SMTP 补发
+    m.send_pending()
+    assert calls == ["me@qq.com"]                            # 第二轮不重复投递
+    conn.close()
+
+
 def test_daily_report_fields(mail_env, tmp_path: Path):
     conn = db.connect(paths.DB_PATH)
     db.init_schema(conn)

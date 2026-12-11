@@ -120,7 +120,7 @@ def run_watchdog(now: datetime | None = None, notify_fn=None) -> int:
         from .config import load_config
         cfg = load_config(paths.CONFIG_PATH)
         ego_exe = ((cfg.raw.get("nodes") or {}).get("ego") or {}).get("exe", "ego-browser")
-        if ego_exe and "/" in ego_exe or "\\" in ego_exe:
+        if ego_exe and ("/" in ego_exe or "\\" in ego_exe):
             if not Path(ego_exe).exists():
                 alert("环境", f"ego-browser 路径不存在: {ego_exe}")
     except Exception:

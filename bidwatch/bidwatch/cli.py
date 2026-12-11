@@ -175,9 +175,7 @@ def _mail_test() -> int:
     for name in ("smtp_primary", "smtp_secondary"):
         cfg = getattr(config, name)
         if cfg is None:
-            print(f"[SKIP] {name}: 配置缺失")
-            results[name] = False
-            continue
+            continue   # config 未配置的渠道不参与判定(D-22:单通道 QQ)
         creds = secrets.load_password(name)
         if creds is None:
             print(f"[SKIP] {name}: 凭据未配置(auth set {name})")
@@ -189,11 +187,14 @@ def _mail_test() -> int:
                        "<p>bidwatch 真实测试邮件(D-20 上线门槛)。</p>", "bidwatch 真实测试邮件。")
         results[name] = ok
         print(f"[{'PASS' if ok else 'FAIL'}] {name} -> {receiver}")
+    if not results:
+        print("config.yaml 的 notify 段未配置任何 SMTP 通道。")
+        return exitcodes.ALERT
     if not any(results.values()):
         print("没有任何渠道发送成功——不能上线(RR-05/D-20)。")
         return exitcodes.ALERT
     ok_all = all(results.values())
-    print("结论:", "双通道均送达,可进入上线流程" if ok_all else "仅部分渠道送达,先修失败通道")
+    print("结论:", "已配置渠道全部送达,可进入上线流程" if ok_all else "仅部分渠道送达,先修失败通道")
     return exitcodes.OK if ok_all else exitcodes.ALERT
 
 
@@ -212,6 +213,8 @@ def _auth(cmd: str, channel: str | None) -> int:
             return exitcodes.ALERT
         for name in ("smtp_primary", "smtp_secondary"):
             cfg = getattr(config, name)
+            if cfg is None:
+                continue   # 未配置的渠道不显示(D-22:单通道 QQ)
             creds = secrets.load_password(name)
             state = "凭据已存" if creds else "凭据未配置"
             print(f"{name}: {'配置在' if cfg else '配置缺失'} | {state}"

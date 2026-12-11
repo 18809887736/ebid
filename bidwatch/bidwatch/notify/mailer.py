@@ -145,7 +145,7 @@ class Mailer:
             log.warning("无可用邮件渠道(未配置或凭据缺失)——待发 %d 条原样保留", len(pending))
             return ("skipped" if not pending else "no_channels"), False, {}
         if not pending and not extra_html:
-            return "sent", False, {}
+            return "idle", False, {}   # 无可发内容:如实标注,不记成 sent
 
         site_names = {s.key: s.name for s in self.config.sites.values()}
         from .digest import build_digest
@@ -190,6 +190,24 @@ class Mailer:
             repo.record_delivery(self.conn, affected, name, cfg.receiver, success=ok)
             results[name] = ok
             log.info("渠道 %s: %s(%d 条)", name, "成功" if ok else "失败", len(affected))
+
+        # 备援(宁重勿漏):SMTP 全失败时用 agently 把尚未送达的公告先发出去。
+        # 公告仍保持待发——SMTP 修好后按台账补发(D-22 单通道 SMTP 与过渡通道并存期)。
+        # 只发 agently 台账里未送达的键,避免每轮重复投递同一批公告。
+        agently_cfg = self.config.raw.get("notify") or {}
+        if pending and not any(results.values()) and agently_cfg.get("agently_interim"):
+            receiver = (agently_cfg.get("agently_receiver") or "").strip()
+            done = repo.delivered_keys(self.conn, "agently", receiver) if receiver else set()
+            todo = [r["dedup_key"] for r in pending if r["dedup_key"] not in done]
+            if receiver and todo:
+                ok = False
+                try:
+                    ok = bool(agently_send(receiver, subject, html_part, exe=agently_exe))
+                except Exception as e:
+                    log.error("agently 备援发送异常: %s", e)
+                if ok:
+                    repo.record_delivery(self.conn, todo, "agently", receiver, success=True)
+                log.info("agently 备援: %s(%d 条)", "成功" if ok else "失败", len(todo))
 
         complete = [r["dedup_key"] for r in pending
                     if all(results.get(n) for n, _, _ in channels)]

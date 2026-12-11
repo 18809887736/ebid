@@ -88,6 +88,11 @@ def test_first_run_is_baseline(env, tmp_path: Path):
     # 二次设备条目:穿透命中 AVC → 建档
     assert any("二次设备" in r["title"] and r["status"] == "baselined" for r in rows)
     assert conn.execute("SELECT value FROM kv WHERE key='baseline_done'").fetchone() is not None
+    # site_runs 的 run_id 必须是本轮(日报按 run_id 关联轮次)
+    sr = conn.execute("SELECT run_id, site, status FROM site_runs").fetchall()
+    assert sr and all(r["site"] == "fake" and r["status"] == "ok" for r in sr)
+    run = conn.execute("SELECT run_id FROM runs WHERE run_id = ?", (sr[0]["run_id"],)).fetchone()
+    assert run is not None
     conn.close()
 
 

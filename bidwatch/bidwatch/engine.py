@@ -112,7 +112,8 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
                 "scan_new": lambda items, _s=sc.key: repo.scan_seen_new_count(conn, _s, items),
                 "scan_add": lambda items, _s=sc.key: repo.scan_seen_add(conn, _s, items),
             }
-            outcome = _run_site(conn, sc, matcher, config, from_date, first_run, ctx=site_ctx)
+            outcome = _run_site(conn, sc, matcher, config, from_date, first_run,
+                                ctx=site_ctx, run_id=run_id)
             outcomes.append(outcome)
             if outcome.alerting():
                 codes.append(exitcodes.ALERT)
@@ -165,6 +166,10 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
                 log.info("当日备份完成: %s", bak.name)
         except Exception:
             log.exception("备份失败(不影响本轮退出码,看门狗会提示)")
+        try:
+            repo.scan_seen_prune(conn, keep_days=8)   # FR-42 已扫描指纹按日滚动(覆盖 7 天回看上限)
+        except Exception:
+            log.exception("scan_seen 清理失败")
 
         summary = {o.key: {"status": o.status, "scanned": o.scanned, "matched": o.matched,
                            "new": o.new, "error": o.error} for o in outcomes}
@@ -176,13 +181,14 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
 
 
 def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
-              from_date: str | None, first_run: bool, ctx: dict | None = None) -> SiteOutcome:
+              from_date: str | None, first_run: bool, ctx: dict | None = None,
+              run_id: str | None = None) -> SiteOutcome:
     out = SiteOutcome(key=sc.key)
     try:
         adapter_cls = registry.get_adapter(sc.key)
     except registry.SiteNotImplemented as e:
         out.status, out.error = "error", str(e)
-        _write_site_run(conn, None, out)
+        _write_site_run(conn, run_id, None, out)
         return out
 
     adapter = adapter_cls(_adapter_config(sc, config))
@@ -220,7 +226,7 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
     except Exception as e:
         out.status, out.error = "error", f"{type(e).__name__}: {e}"
         log.exception("[%s] 采集异常", sc.key)
-        _write_site_run(conn, window, out)
+        _write_site_run(conn, run_id, window, out)
         repo.health_update(conn, sc.key, ok=False, status="error")
         return out
 
@@ -229,7 +235,7 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
 
     if not items:
         out.status = "empty"   # 真空窗;blocked/error 才算失败(§9.1)
-        _write_site_run(conn, window, out)
+        _write_site_run(conn, run_id, window, out)
         repo.health_update(conn, sc.key, ok=True, status="empty")
         return out
 
@@ -301,7 +307,7 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
         out.new += 1
 
     out.status = "ok"
-    _write_site_run(conn, window, out)
+    _write_site_run(conn, run_id, window, out)
     repo.health_update(conn, sc.key, ok=True, status="ok")
     return out
 
@@ -319,15 +325,13 @@ def _adapter_config(sc: SiteConfig, config: AppConfig) -> dict:
     }
 
 
-def _write_site_run(conn, window, out: SiteOutcome) -> None:
+def _write_site_run(conn, run_id, window, out: SiteOutcome) -> None:
     try:
-        run_id = repo.last_ok_run(conn)
-        # site_runs 需要 run_id:由 finish_run 前的当前轮写;此处用最近 run 行兜底(P1 简化,完成行稍后更新)
         conn.execute(
             """INSERT OR REPLACE INTO site_runs
                (run_id, site, ok, scanned, matched, new, status, error, window_start, pages)
-               VALUES ((SELECT run_id FROM runs ORDER BY started_at DESC LIMIT 1),?,?,?,?,?,?,?,?,?)""",
-            (out.key, int(out.status == "ok"), out.scanned, out.matched, out.new,
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (run_id, out.key, int(out.status in ("ok", "empty")), out.scanned, out.matched, out.new,
              out.status, out.error, window.start.isoformat(timespec="seconds") if window else None,
              out.pages),
         )

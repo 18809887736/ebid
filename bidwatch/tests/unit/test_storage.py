@@ -99,3 +99,20 @@ def test_backup_daily_and_prune(conn, tmp_path: Path):
     backup._prune(bdir, keep=2)
     names = sorted(p.name for p in bdir.iterdir())
     assert len(names) == 2 and "bidwatch-2020-01-01.db" not in names
+
+
+def test_scan_seen_supports_incremental_stop(conn):
+    """FR-42:已扫描指纹——同页再见计 0 新增,新条目计 1,站点间隔离(列序 site/fp 曾颠倒,此测试守住)。"""
+    items = [("标题A", "http://x/1"), ("标题B", "http://x/2")]
+    assert repo.scan_seen_new_count(conn, "chnenergy", items) == 2
+    repo.scan_seen_add(conn, "chnenergy", items)
+    assert repo.scan_seen_new_count(conn, "chnenergy", items) == 0
+    assert repo.scan_seen_new_count(conn, "chnenergy", items + [("标题C", "http://x/3")]) == 1
+    assert repo.scan_seen_new_count(conn, "cweme", items) == 2
+    assert conn.execute("SELECT site FROM scan_seen").fetchone()[0] == "chnenergy"
+    # 按日滚动:今天的保留,超过保留期的清理
+    conn.execute("INSERT INTO scan_seen (site, fp, day) VALUES ('chnenergy', 'old', '2000-01-01')")
+    conn.commit()
+    repo.scan_seen_prune(conn, keep_days=8)
+    days = {r[0] for r in conn.execute("SELECT DISTINCT day FROM scan_seen")}
+    assert "2000-01-01" not in days and len(days) == 1

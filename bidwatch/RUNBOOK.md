@@ -31,7 +31,7 @@ python -m bidwatch auth set smtp_primary   # QQ 授权码(若用 SMTP 终态)
 
 ## 3. 状态判读
 
-- `mail_status`: sent(全渠道成功)/ partial(部分成功,缺口自动补发)/ dual_fail(全失败:spool 落盘+toast+退出码 3)/ skipped(notify 关闭)。
+- `mail_status`: idle(本轮无可发内容)/ sent(已配置渠道全部成功)/ partial(部分成功,缺口自动补发)/ dual_fail(全失败:spool 落盘+toast+退出码 3;若启用了 agently 备援,未送达公告已先行发出)/ no_channels(没有可用渠道)/ skipped(notify 关闭)。
 - 站点 status:`ok` 正常;`empty` 真空窗(0 条属正常,不计失败);`blocked` 反爬拦截(异常,需人工看站点);`error` 请求/解析错误;`partial` 部分失败可能漏采。
 - pending 积压:邮件通道恢复后下一轮自动补发;>24h 看门狗会 toast。
 
