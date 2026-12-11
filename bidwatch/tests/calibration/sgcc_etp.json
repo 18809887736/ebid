@@ -1,0 +1,20 @@
+{
+  "fixture_checks": [
+    {
+      "file": "noteList_bid_p1.json",
+      "parser": "parse_notice_list",
+      "min_items": 15,
+      "expect_native_ids": [
+        "2026121023284238"
+      ]
+    },
+    {
+      "file": "getNoticeBid_sample.json",
+      "parser": "notice_text_from_detail",
+      "min_items": 200
+    }
+  ],
+  "live": {
+    "min_items": 15
+  }
+}

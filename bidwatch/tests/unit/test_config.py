@@ -15,8 +15,10 @@ def test_load_real_repo_config():
     assert "AVC" in cfg.include and "二次设备" in cfg.batch_penetrate and "保洁" in cfg.exclude
     assert cfg.schedule_runs == ["08:30", "14:30"]
     assert cfg.pub_date_span_days == 30
-    # 上线态(D-18 灰度配置):一期 5 站启用,sgcc_etp/二期站停用
-    assert {s.key for s in cfg.enabled_sites()} == {"chnenergy", "cweme", "chdtp", "sgcc", "cdt_portal"}
+    # 上线态(D-18 灰度配置):一期 5 站启用并通知;电工专区(W09)2026-12-11 实测通过后以灰度接入(只记录不发信)
+    assert {s.key for s in cfg.enabled_sites()} == {"chnenergy", "cweme", "chdtp", "sgcc", "cdt_portal", "sgcc_etp"}
+    assert cfg.sites["sgcc_etp"].gray is True
+    assert all(not s.gray for s in cfg.enabled_sites() if s.key != "sgcc_etp")
     # 2026-12-11 上线:agently 过渡通道实测送达,notify 已开;SMTP 授权码就位后叠加为第二通道
     assert cfg.notify_enabled is True
     assert set(cfg.sites) >= {"chnenergy", "cweme", "chdtp", "sgcc", "sgcc_etp", "cdt_portal"}

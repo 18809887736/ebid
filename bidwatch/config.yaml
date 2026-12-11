@@ -45,7 +45,7 @@ sites:
   cweme:      { name: "大唐集团电商(犀维)",  enabled: true, url: "https://www.cweme.cn" }
   chdtp:      { name: "华电集团电商",        enabled: true, url: "https://www.chdtp.com/pages/wzglS/cgxx/caigou.jsp?cgtype=4" }
   sgcc:       { name: "国家电网ECP2.0",     enabled: true, url: "https://ecp.sgcc.com.cn" }
-  sgcc_etp:   { name: "国网电工交易专区",    enabled: false, url: "https://sgccetp.com.cn/" }   # SITE-14 实测通过后启用
+  sgcc_etp:   { name: "国网电工交易专区",    enabled: true, gray: true, url: "https://sgccetp.com.cn/portal/" }   # SITE-14 已实测(2026-12-11,纯 HTTP 可取);灰度只记录不发信,观察后去掉 gray
   cdt_portal: { name: "大唐cdt-ec门户",     enabled: true, url: "https://www.cdt-ec.com/notice/moreController/toMore?globleType=0", node: "ego" }
   # 二期(D-18):espic / chng / neep,见 docs/design/架构设计.md §15
   espic:      { name: "国电投电能易购",      enabled: false, url: "https://ebid.espic.com.cn/", node: "ssh_linux" }
