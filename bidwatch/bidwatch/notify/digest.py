@@ -78,10 +78,17 @@ def build_daily_report(conn: sqlite3.Connection, today: str) -> tuple[str, str]:
     except Exception:
         disk = "未知"
     version = conn.execute("SELECT version FROM runs ORDER BY started_at DESC LIMIT 1").fetchone()
+    from ..watchdog import HEARTBEAT_MAX_AGE, heartbeat_age, heartbeat_text
+    age = heartbeat_age()
+    if age is None or age > HEARTBEAT_MAX_AGE:
+        watchdog_line = ("⚠ 看门狗从未运行" if age is None else f"⚠ 看门狗 {heartbeat_text()}运行过,已超时")
+    else:
+        watchdog_line = f"看门狗 {heartbeat_text()}运行过"
     html_part = (f"<h2>bidwatch 日报 {today}</h2><ul>" + "".join(site_lines) + "</ul>"
                  f"<p>待发积压: {backlog} 条 | 磁盘余量: {disk} | "
-                 f"版本: {html.escape(str(version[0] if version else '?'))}</p>")
+                 f"版本: {html.escape(str(version[0] if version else '?'))}</p>"
+                 f"<p>{html.escape(watchdog_line)}</p>")
     text_part = (f"bidwatch 日报 {today}\n" + "\n".join(
         str(r["site"]) + " 扫" + str(r["scanned"]) + " 命中" + str(r["matched"]) + " 新" + str(r["new"])
-        for r in rows) + f"\n待发积压: {backlog} 磁盘余量: {disk}")
+        for r in rows) + f"\n待发积压: {backlog} 磁盘余量: {disk}\n{watchdog_line}")
     return html_part, text_part

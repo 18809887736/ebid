@@ -15,6 +15,7 @@ import bidwatch.paths as paths
 import bidwatch.sites.registry as registry
 from bidwatch.config import AppConfig, SiteConfig
 from bidwatch.sites.base import NoticeItem, SiteAdapter, SiteMeta
+from bidwatch.storage import db
 from bidwatch.windows import Window
 
 
@@ -136,6 +137,18 @@ def test_gray_site_records_but_never_pends(env):
     assert {r["status"] for r in conn.execute("SELECT status FROM notices")} == {"gray"}
     assert conn.execute("SELECT COUNT(*) FROM notices WHERE status='pending'").fetchone()[0] == 0
     conn.close()
+
+def test_engine_flags_dead_watchdog_once_a_day(env, no_real_toast):
+    """看门狗没有心跳时,巡检轮次发一次桌面提醒并记日期;同一天不重复(它自己停了也要有人知道)。"""
+    conn = sqlite3.connect(paths.DB_PATH)
+    db.init_schema(conn)
+    note = engine._check_watchdog_heartbeat(conn)
+    assert note and "看门狗" in note and "从未运行" in note
+    assert no_real_toast and no_real_toast[0][0] == "bidwatch 看门狗未运行"
+    assert engine._check_watchdog_heartbeat(conn) is None      # 当日已提醒
+    assert len(no_real_toast) == 1
+    conn.close()
+
 
 def test_search_hit_does_not_override_exclude(env, monkeypatch):
     """FR-17 优先于 FR-20:站内搜索命中的条目标题含排除词时仍然丢弃,不得以「搜索命中」放行。"""

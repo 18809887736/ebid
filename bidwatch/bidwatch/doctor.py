@@ -108,16 +108,29 @@ def run_doctor(ego_smoke: bool = False) -> int:
 
     # 任务计划一致性(RR-04)
     try:
-        from .schedule import verify_tasks
-        ok, lines = verify_tasks()
-        if ok:
-            checks.append(("PASS", "任务计划", "; ".join(lines)))
-        elif any("未注册" in ln for ln in lines):
-            checks.append(("WARN", "任务计划", "; ".join(lines) + "(上线日 install-tasks --apply,§14)"))
+        from .watchdog import HEARTBEAT_MAX_AGE, heartbeat_age, heartbeat_text
+        age = heartbeat_age()
+        if age is None or age > HEARTBEAT_MAX_AGE:
+            detail = ("看门狗从未运行" if age is None
+                      else f"看门狗 {heartbeat_text()}运行过,已超过 {int(HEARTBEAT_MAX_AGE.total_seconds() // 3600)} 小时")
+            checks.append(("FAIL", "看门狗心跳", detail + "(计划任务 ebid-watchdog 应每小时触发;install-tasks --apply 可修正)"))
         else:
-            checks.append(("FAIL", "任务计划", "; ".join(lines)))
+            checks.append(("PASS", "看门狗心跳", f"{heartbeat_text()}运行过"))
     except Exception as e:
-        checks.append(("WARN", "任务计划", f"检查异常: {e}"))
+        checks.append(("FAIL", "看门狗心跳", f"检查异常: {e}"))
+
+    try:
+        from .schedule import verify_tasks
+        ok, results = verify_tasks()
+        messages = [m for _, m in results]
+        if ok:
+            checks.append(("PASS", "任务计划", "; ".join(messages)))
+        elif all(m.endswith("未注册") for _, m in results):
+            checks.append(("WARN", "任务计划", "; ".join(messages) + "(install-tasks --apply 注册)"))
+        else:
+            checks.append(("FAIL", "任务计划", "; ".join(messages)))
+    except Exception as e:
+        checks.append(("FAIL", "任务计划", f"检查异常: {e}"))
 
     if ego_smoke:
         try:

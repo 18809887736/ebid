@@ -72,6 +72,8 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
         conn = db.connect(paths.DB_PATH)
         db.init_schema(conn)
 
+        watchdog_note = _check_watchdog_heartbeat(conn)
+
         # 定时槽位幂等(FR-02):每槽每天只算一次,已完成直接跳过
         if trigger == "scheduled" and slot and repo.slot_done(conn, datetime.now().strftime("%Y-%m-%d"), slot):
             log.info("槽位 %s 当日已完成,跳过本轮", slot)
@@ -138,6 +140,9 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
             report_due = repo.kv_get(conn, "last_report_date") != today
             if report_due:
                 extra_html, extra_text = build_daily_report(conn, today)
+            elif watchdog_note:
+                extra_html = f"<p style='color:#b00'>⚠ {watchdog_note}</p>"
+                extra_text = f"⚠ {watchdog_note}"
             mail_status, dual_fail, channel_results = mailer.send_pending(
                 extra_html=extra_html, extra_text=extra_text,
                 subject_suffix=" + 日报" if report_due else "")
@@ -179,6 +184,36 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
         log.info("==== 一轮结束 exit=%s new=%s ====", overall, sum(o.new for o in outcomes))
         conn.close()
         return overall
+
+
+def _check_watchdog_heartbeat(conn) -> str | None:
+    """看门狗超过 HEARTBEAT_MAX_AGE 没运行 → 桌面提醒(每日至多一次)并返回一句说明(随邮件带出)。"""
+    from . import watchdog
+    try:
+        if watchdog.heartbeat_is_fresh():
+            return None
+        age = watchdog.heartbeat_age()
+        if age is None:
+            text = "看门狗从未运行"
+        else:
+            minutes = int(age.total_seconds() // 60)
+            span = f"{minutes} 分钟" if minutes < 90 else f"{minutes / 60:.1f} 小时"
+            text = f"看门狗已 {span} 没有运行"
+        text += "(它应每小时触发一次;用 doctor 检查计划任务 ebid-watchdog)"
+    except Exception:
+        log.exception("看门狗心跳检查失败")
+        return None
+    log.warning("[看门狗心跳] %s", text)
+    today = datetime.now().strftime("%Y-%m-%d")
+    if repo.kv_get(conn, "watchdog_stale_alert_date") == today:
+        return None   # 当日已提醒过:桌面通知与邮件都只发一次,不逐轮重复(FR-34)
+    try:
+        from .notify.desktop import notify as desktop_notify
+        desktop_notify("bidwatch 看门狗未运行", text)
+    except Exception:
+        log.exception("桌面通知失败")
+    repo.kv_set(conn, "watchdog_stale_alert_date", today)
+    return text
 
 
 def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,

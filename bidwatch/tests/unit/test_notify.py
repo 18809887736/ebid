@@ -199,6 +199,7 @@ def test_daily_report_fields(mail_env, tmp_path: Path):
     html_part, text_part = build_daily_report(conn, datetime.now().strftime("%Y-%m-%d"))
     assert "假站" not in html_part and "fake" in html_part
     assert "待发积压" in html_part and "磁盘余量" in html_part
+    assert "看门狗" in html_part and "看门狗" in text_part
     conn.close()
 
 

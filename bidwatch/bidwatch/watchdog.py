@@ -23,6 +23,60 @@ DISK_MIN_GB = 2.0
 THROTTLE_HOURS = 24
 
 
+HEARTBEAT_KEY = "watchdog_last_run"
+HEARTBEAT_MAX_AGE = timedelta(hours=3)
+
+
+def record_heartbeat(now: datetime | None = None) -> None:
+    """看门狗每次运行写一次时间戳。
+
+    看门狗自己也会停跑而无人知晓(2026-12-11 实测:注册时「每小时重复」未生效,7 小时没运行且没有任何痕迹),
+    所以由巡检轮次和 doctor 读这个时间戳反过来监视它(RR-01 的反向检查)。
+    """
+    now = now or datetime.now()
+    conn = db.connect(paths.DB_PATH)
+    try:
+        db.init_schema(conn)
+        repo.kv_set(conn, HEARTBEAT_KEY, now.isoformat(timespec="seconds"))
+    finally:
+        conn.close()
+
+
+def heartbeat_age(now: datetime | None = None) -> timedelta | None:
+    """看门狗最近一次运行距今的时间;从未运行或读不到返回 None。"""
+    now = now or datetime.now()
+    try:
+        if not paths.DB_PATH.exists():
+            return None
+        conn = db.connect(paths.DB_PATH)
+        try:
+            raw = repo.kv_get(conn, HEARTBEAT_KEY)
+        finally:
+            conn.close()
+    except Exception:
+        return None
+    if not raw:
+        return None
+    try:
+        return now - datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def heartbeat_is_fresh(now: datetime | None = None) -> bool:
+    age = heartbeat_age(now)
+    return age is not None and age <= HEARTBEAT_MAX_AGE
+
+
+def heartbeat_text(now: datetime | None = None) -> str:
+    """「多久之前运行过」;从未运行返回「从未运行」。"""
+    age = heartbeat_age(now)
+    if age is None:
+        return "从未运行"
+    minutes = int(age.total_seconds() // 60)
+    return f"{minutes} 分钟前" if minutes < 90 else f"{minutes / 60:.1f} 小时前"
+
+
 def _expected_slot_deadline(now: datetime) -> tuple[datetime, datetime] | None:
     """(最近已过触发时刻的槽位触发时间, 该槽应完成的时刻=触发+宽限)。巡检时刻取自 config(RR-04)。"""
     from .schedule import schedule_runs
@@ -40,6 +94,11 @@ def run_watchdog(now: datetime | None = None, notify_fn=None) -> int:
     paths.ensure_runtime_dirs()
     if notify_fn is None:
         from .notify.desktop import notify as notify_fn
+    db_existed = paths.DB_PATH.exists()
+    try:
+        record_heartbeat(now)
+    except Exception:
+        log.exception("看门狗心跳写入失败")
     alerts: list[str] = []
     code = exitcodes.OK
 
@@ -71,7 +130,7 @@ def run_watchdog(now: datetime | None = None, notify_fn=None) -> int:
             pass
 
     # 1) 停摆(RR-01 核心):槽位触发后没有更新的成功轮,且已过宽限 → 停摆
-    if not paths.DB_PATH.exists():
+    if not db_existed:
         alert("停摆", "数据库不存在,巡检从未运行")
         log.info("[看门狗] 检查完成: %s", "; ".join(alerts) or "全部正常")
         return code

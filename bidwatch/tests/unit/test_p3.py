@@ -137,7 +137,12 @@ def test_schedule_definitions_and_ps():
     assert "-Daily -At '08:30'" in ps_daily and "StartWhenAvailable" in ps_daily
     assert "run --slot morning" in ps_daily
     ps_hourly = build_ps(defs[2])
-    assert "RepetitionInterval" in ps_hourly and "watchdog" in ps_hourly
+    # 看门狗=24 个每日触发器:按间隔重复在本机不可靠(重复时长写不进去,任务只运行一次)
+    from bidwatch.schedule import WATCHDOG_MINUTE, WATCHDOG_TRIGGER_COUNT
+    assert ps_hourly.count("-Daily -At '") == WATCHDOG_TRIGGER_COUNT == 24 and "watchdog" in ps_hourly
+    assert f"-Daily -At '00:{WATCHDOG_MINUTE:02d}'" in ps_hourly
+    assert "Repetition" not in ps_hourly
+    assert "$ErrorActionPreference = 'Stop'" in ps_daily and "-AllowStartIfOnBatteries" in ps_daily
 
 
 def test_schedule_definitions_follow_config_runs():
@@ -150,6 +155,24 @@ def test_schedule_definitions_follow_config_runs():
     assert slot_names(["09:00", "15:00", "21:00"]) == ["morning", "afternoon", "s3"]
     assert "-Daily -At '21:00'" in build_ps(defs[2])
     assert schedule_runs() == ["08:30", "14:30"]   # 仓库当前配置
+
+
+def test_watchdog_writes_heartbeat(wenv):
+    """看门狗每次运行都写心跳:巡检轮次与 doctor 靠它反过来监视看门狗。"""
+    now = datetime(2026, 12, 11, 9, 30)
+    wd.run_watchdog(now=now, notify_fn=lambda t, b: None)
+    assert repo.kv_get(wenv, "watchdog_last_run") == now.isoformat(timespec="seconds")
+
+
+def test_watchdog_heartbeat_helpers(wenv):
+    import bidwatch.watchdog as w
+    now = datetime(2026, 12, 11, 12, 0)
+    assert w.heartbeat_age(now) is None and w.heartbeat_text(now) == "从未运行"
+    assert not w.heartbeat_is_fresh(now)
+    w.record_heartbeat(now - timedelta(hours=5))
+    assert not w.heartbeat_is_fresh(now) and w.heartbeat_text(now) == "5.0 小时前"
+    w.record_heartbeat(now - timedelta(minutes=20))
+    assert w.heartbeat_is_fresh(now) and w.heartbeat_text(now) == "20 分钟前"
 
 
 def test_watchdog_missing_db(tmp_path: Path, monkeypatch):
