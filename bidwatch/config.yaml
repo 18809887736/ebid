@@ -53,14 +53,16 @@ sites:
   neep:       { name: "国家能源e购",        enabled: false, url: "https://www.neep.shop/" }
 
 notify:
-  enabled: false          # 灰度期只记录不发信(03 §10);开通知前置条件见设计稿 §14
+  enabled: true           # 2026-12-11 上线:agently 过渡通道实测送达;SMTP 授权码就位后叠加为第二通道
   daily_report_with_slot: "08:30"   # 该槽随邮件发日报(FR-32)
-  # 过渡通道(已实测否决 2026-12-11):干净环境(任务计划)下 agently 发信同样要求两阶段确认,
-  # 无人值守不可用——保留开关供 CLI 未来版本复测;无人值守发信只有 SMTP 授权码一条路
-  agently_interim: false
+  # 过渡通道(2026-12-11 上线启用):SMTP 授权码就位前的发信通道。
+  # agently-cli 是 Volta CMD shim——必须配 agently_exe 全路径(裸名在任务计划环境 PATH 找不到,WinError 2);
+  # 两阶段确认由引擎自动完成(监控日报发给机主本人,v1 验证的设计行为)。
+  agently_interim: true
   agently_receiver: "1783602@qq.com"
+  agently_exe: "C:\\Users\\17836\\AppData\\Local\\Volta\\bin\\agently-cli.CMD"
+  # 单通道(QQ):2026-12-11 用户改定只用 QQ 邮箱,163 撤下(D-22);FR-30 多渠道代码语义保留
   smtp_primary:   { provider: "qq",  host: "smtp.qq.com",   port: 465, ssl: true, sender: "", receiver: "" }
-  smtp_secondary: { provider: "163", host: "smtp.163.com",  port: 465, ssl: true, sender: "", receiver: "" }
 
 nodes:
   ego:

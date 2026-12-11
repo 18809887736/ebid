@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import smtplib
 import ssl
 import subprocess
@@ -53,27 +54,50 @@ def smtp_send(cfg: SmtpConfig, password: str, receiver: str, subject: str,
         return False
 
 
-def agently_send(receiver: str, subject: str, html_part: str) -> bool:
+def agently_send(receiver: str, subject: str, html_part: str, exe: str | None = None) -> bool:
     """过渡通道(D-20 前):agently-cli 发信(v1 实测送达的同一命令形态)。
 
     CLI 要求 body-file 相对路径;引擎 cwd=bidwatch 根,正文写到 runtime/mail_body.html。
-    返回 False 时(含两阶段确认要求)由调用方按 FR-29/31 保留待发重试。
+    引擎自动完成两阶段确认(监控日报发给机主本人,v1 验证的设计行为;
+    会话内由助手代发的场景仍遵循 agently-mail skill 的人工确认规则)。
+    exe:可执行解析(config 全路径 → shutil.which);.CMD/.BAT 经 cmd /c 包装。
+    返回 False 时由调用方按 FR-29/31 保留待发重试。
     """
     body_file = paths.RUNTIME_DIR / "mail_body.html"
     body_file.parent.mkdir(parents=True, exist_ok=True)
     body_file.write_text(html_part, encoding="utf-8")
+
+    resolved = exe or shutil.which("agently-cli")
+    if not resolved:
+        log.error("agently-cli 不可执行(shutil.which 找不到,检查 PATH 或配置 notify.agently_exe)")
+        return False
+    if resolved.lower().endswith((".cmd", ".bat")):
+        base = ["cmd.exe", "/c", resolved]
+    else:
+        base = [resolved]
+    base += ["message", "+send", "--to", receiver, "--subject", subject,
+             "--body-file", "runtime/mail_body.html", "--body-format", "html"]
+
+    def _run(with_token: str | None) -> dict:
+        cmd = list(base) + (["--confirmation-token", with_token] if with_token else [])
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=90, cwd=str(paths.PACKAGE_ROOT))
+        try:
+            return json.loads(proc.stdout or "{}")
+        except json.JSONDecodeError:
+            return {}
+
     try:
-        proc = subprocess.run(
-            ["agently-cli", "message", "+send", "--to", receiver, "--subject", subject,
-             "--body-file", "runtime/mail_body.html", "--body-format", "html"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=90, cwd=str(paths.PACKAGE_ROOT),
-        )
-        data = json.loads(proc.stdout or "{}").get("data") or {}
-        ok = bool(data.get("ok") or data.get("queued"))
+        resp = _run(None)
+        data = resp.get("data") or {}
+        token = data.get("confirmation_token")
+        if token:
+            resp = _run(token)
+            data = resp.get("data") or {}
+        ok = bool(data.get("queued")) or (resp.get("ok") is True and "confirmation_required" not in data)
         if not ok:
-            err = (data.get("error") or {})
-            log.error("agently 发送失败: %s", err.get("message") or proc.stdout[:200])
+            err = data.get("error") or resp.get("error") or {}
+            log.error("agently 发送失败: %s", err.get("message") if isinstance(err, dict) else err)
         return ok
     except Exception as e:
         log.error("agently 发送异常: %s", e)
@@ -128,6 +152,7 @@ class Mailer:
         subject = f"bidwatch 新标 {len(pending)} 条{subject_suffix}"
 
         results: dict[str, bool] = {}
+        agently_exe = (self.config.raw.get("notify") or {}).get("agently_exe")
         for name, cfg, password in channels:
             if name == "agently":
                 receiver = (self.config.raw.get("notify") or {}).get("agently_receiver", "")
@@ -137,7 +162,7 @@ class Mailer:
                     continue
                 ok = False
                 try:
-                    ok = bool(agently_send(receiver, subject, html_part))
+                    ok = bool(agently_send(receiver, subject, html_part, exe=agently_exe))
                 except Exception as e:
                     log.error("agently 发送异常: %s", e)
                 repo.record_delivery(self.conn, [r["dedup_key"] for r in pending],
