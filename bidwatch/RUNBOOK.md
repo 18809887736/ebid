@@ -41,6 +41,8 @@ python -m bidwatch auth set smtp_primary --code-file runtime\qq_code.txt
 - 站点 status:`ok` 正常;`empty` 真空窗(0 条属正常,不计失败);`blocked` 疑似被站点的防护或验证页拦住;`error` 请求或解析报错;`partial` 部分失败可能漏采。
 - 站点告警:同一站连续 2 轮 `blocked`/`error` 后发一封站点告警邮件(同一站 24 小时至多一封),恢复时发一封恢复通知。
 - pending 积压:邮件通道恢复后下一轮自动补发;>24h 看门狗会 toast。
+- 正文未获取:站点没有可读正文时(国网),标题只含批次穿透词的公告照常通知,「命中」一栏写作「某某词|正文未获取」。
+  这是按「宁重勿漏」故意放行的可能相关公告;嫌多可把 `keywords.notify_when_body_unreadable` 改为 false。
 - 截止变更:同一公告的截止时间变了(新值非空且与库里不同)时,已通知的公告回到待发并标注「截止变更」;
   没取到截止时间不算变化。
 
