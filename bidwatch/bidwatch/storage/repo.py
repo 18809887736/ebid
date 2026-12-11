@@ -178,15 +178,31 @@ def health_update(conn: sqlite3.Connection, site: str, *, ok: bool, status: str 
         last_ok = cur["last_ok_at"] if cur else None
     if cur:
         conn.execute(
-            "UPDATE site_health SET consec_fail=?, last_ok_at=?, last_alert_kind=? WHERE site=?",
-            (consec, last_ok, status, site),
+            "UPDATE site_health SET consec_fail=?, last_ok_at=? WHERE site=?",
+            (consec, last_ok, site),
         )
     else:
         conn.execute(
-            "INSERT INTO site_health (site, consec_fail, last_ok_at, last_alert_kind) VALUES (?,?,?,?)",
-            (site, consec, last_ok, status),
+            "INSERT INTO site_health (site, consec_fail, last_ok_at) VALUES (?,?,?)",
+            (site, consec, last_ok),
         )
     conn.commit()
+
+
+def health_mark_alerted(conn: sqlite3.Connection, site: str) -> None:
+    """记下告警已发出(last_alert_at 用于 24 小时节流;last_alert_kind='alerting' 表示告警未恢复)。"""
+    conn.execute("UPDATE site_health SET last_alert_at=?, last_alert_kind='alerting' WHERE site=?",
+                 (now(), site))
+    conn.commit()
+
+
+def health_clear_alert(conn: sqlite3.Connection, site: str) -> None:
+    conn.execute("UPDATE site_health SET last_alert_kind=NULL WHERE site=?", (site,))
+    conn.commit()
+
+
+def latest_site_run(conn: sqlite3.Connection, site: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM site_runs WHERE site=? ORDER BY rowid DESC LIMIT 1", (site,)).fetchone()
 
 
 # ---------- scan_seen(FR-42 增量停止:已扫描指纹,按日滚动) ----------

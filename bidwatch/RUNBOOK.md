@@ -13,7 +13,7 @@
 | 词库预演(改词前) | `python -m bidwatch vocab` |
 | 自检 | `python -m bidwatch doctor` |
 
-日常巡检由任务计划自动执行(ebid-round-0830 / ebid-round-1430),看门狗每小时值守(ebid-watchdog)。
+日常巡检由任务计划自动执行(ebid-round-0830 / ebid-round-1430),看门狗每小时第 7 分运行一次(ebid-watchdog,由 24 个每日触发器组成)。看门狗每次运行写一条心跳;巡检轮次、日报和 `doctor` 都会核对它,超过 3 小时没有心跳就提醒——看门狗自己停了也能被发现。
 
 ## 2. 上线/变更流程
 
@@ -37,7 +37,8 @@ python -m bidwatch auth set smtp_primary --code-file runtime\qq_code.txt
 ## 3. 状态判读
 
 - `mail_status`: idle(本轮无可发内容)/ sent(已配置渠道全部成功)/ partial(部分成功,缺口自动补发)/ dual_fail(全失败:spool 落盘+toast+退出码 3;若启用了 agently 备援,未送达公告已先行发出)/ no_channels(没有可用渠道)/ skipped(notify 关闭)。
-- 站点 status:`ok` 正常;`empty` 真空窗(0 条属正常,不计失败);`blocked` 反爬拦截(异常,需人工看站点);`error` 请求/解析错误;`partial` 部分失败可能漏采。
+- 站点 status:`ok` 正常;`empty` 真空窗(0 条属正常,不计失败);`blocked` 疑似被站点的防护或验证页拦住;`error` 请求或解析报错;`partial` 部分失败可能漏采。
+- 站点告警:同一站连续 2 轮 `blocked`/`error` 后发一封站点告警邮件(同一站 24 小时至多一封),恢复时发一封恢复通知。
 - pending 积压:邮件通道恢复后下一轮自动补发;>24h 看门狗会 toast。
 
 ## 4. 故障对照
@@ -46,6 +47,7 @@ python -m bidwatch auth set smtp_primary --code-file runtime\qq_code.txt
 |---|---|
 | 没收到日报/新标邮件 | 查 `mail_status`(runs 表或日志);agently 报 auth → 重新 `agently-cli auth login`;SMTP 报 auth → 授权码重生成+`auth set` |
 | 任务没跑 | `doctor` 看任务计划段;`Start-ScheduledTask ebid-round-0830` 手动点燃;确认机器唤醒(StartWhenAvailable 补跑) |
+| 日报或邮件里出现「看门狗已 N 小时没有运行」,或 `doctor` 的「看门狗心跳」为 FAIL | `python -m bidwatch install-tasks --apply` 重新注册(会当场复核三个任务);确认任务计划服务在运行 |
 | 某站连续 error/blocked | `history`/日志看该站;blocked=反爬升级,人工浏览器确认站点是否改版 |
 | pending 积压 toast | 修邮件通道;恢复后下一轮自动补发 |
 | 磁盘 toast | 清理 C 盘(<2GB 告警);备份在 `runtime/backup/` 可删旧的 |

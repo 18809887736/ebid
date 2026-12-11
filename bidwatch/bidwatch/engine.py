@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -61,6 +62,7 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
             config = load_config(cfg_path or paths.CONFIG_PATH)
         except ConfigError as e:
             log.error("[配置错误] %s", e)
+            _toast(f"配置错误,本轮未执行:{str(e)[:170]}")   # FR-41:关键故障要有不依赖邮件的出口
             return exitcodes.ALERT
 
     lock = RoundLock(paths.LOCK_PATH)
@@ -136,6 +138,16 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
             from .notify.mailer import Mailer
             from .notify.spool import write_spool
             mailer = Mailer(config, conn)
+            # 站点告警与恢复(设计稿 §9.1、Q-07):先于日报/新标汇总发送,发送成功才记告警状态
+            for subject, html_part, text_part, site_key, kind in _site_alert_mails(conn, config):
+                if mailer.send_notice_mail(subject, html_part, text_part):
+                    if kind == "alert":
+                        repo.health_mark_alerted(conn, site_key)
+                    else:
+                        repo.health_clear_alert(conn, site_key)
+                    log.info("站点%s通知已送达: %s", "告警" if kind == "alert" else "恢复", subject)
+                else:
+                    log.warning("站点通知发送失败,下一轮重新判定: %s", subject)
             extra_html = extra_text = ""
             report_due = repo.kv_get(conn, "last_report_date") != today
             if report_due:
@@ -170,8 +182,9 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
             bak = backup.backup_daily(conn, paths.DB_PATH, paths.BACKUP_DIR)
             if bak:
                 log.info("当日备份完成: %s", bak.name)
-        except Exception:
-            log.exception("备份失败(不影响本轮退出码,看门狗会提示)")
+        except Exception as e:
+            log.exception("备份失败(不影响本轮退出码)")
+            _toast_once(conn, "backup_fail", f"今日数据库备份不可用:{str(e)[:160]}")
         try:
             repo.scan_seen_prune(conn, keep_days=8)   # FR-42 已扫描指纹按日滚动(覆盖 7 天回看上限)
         except Exception:
@@ -184,6 +197,77 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
         log.info("==== 一轮结束 exit=%s new=%s ====", overall, sum(o.new for o in outcomes))
         conn.close()
         return overall
+
+
+SITE_ALERT_AFTER = 2                       # Q-07:连续 2 轮失败才告警
+SITE_ALERT_INTERVAL = timedelta(hours=24)   # 同一站 24 小时至多一封
+_BLOCKED_RE = re.compile(
+    r"瑞数|挑战|拦截|blocked|验证页|人机|安全验证|未过防护|未通过|HTTP 403|HTTP 412|HTTP 429", re.IGNORECASE)
+
+
+def classify_site_error(message: str) -> str:
+    """RR-08:把采集失败分成「疑似被拦截」(blocked)与「报错」(error);真空窗(empty)由调用方单独判定。"""
+    return "blocked" if _BLOCKED_RE.search(message or "") else "error"
+
+
+def _site_alert_mails(conn, config: AppConfig) -> list[tuple[str, str, str, str, str]]:
+    """(主题, HTML, 文本, 站点代号, alert|recover)。告警状态由调用方在发送成功后才记录。"""
+    import html as _html
+    out: list[tuple[str, str, str, str, str]] = []
+    at = datetime.now()
+    for sc in config.enabled_sites():
+        h = repo.health_get(conn, sc.key)
+        if not h:
+            continue
+        name = _html.escape(sc.name)
+        failing = h["consec_fail"] >= SITE_ALERT_AFTER
+        alerted = h["last_alert_kind"] == "alerting"
+        last_alert = None
+        if h["last_alert_at"]:
+            try:
+                last_alert = datetime.fromisoformat(h["last_alert_at"])
+            except ValueError:
+                last_alert = None
+        if failing and (not alerted or last_alert is None or at - last_alert >= SITE_ALERT_INTERVAL):
+            latest = repo.latest_site_run(conn, sc.key)
+            kind = (latest["status"] if latest else None) or "error"
+            reason = _html.escape(str((latest["error"] if latest else "") or "无错误详情")[:300] or "无错误详情")
+            last_ok = _html.escape(str(h["last_ok_at"] or "从未成功"))
+            what = "疑似被站点的防护或验证页拦住" if kind == "blocked" else "采集报错"
+            out.append((
+                f"bidwatch 站点告警:{sc.name} 连续 {h['consec_fail']} 轮失败({kind})",
+                f"<h2>站点告警</h2><p><b>{name}</b> 已连续 {h['consec_fail']} 轮采集失败,"
+                f"最近一次属于「{what}」。</p><p>最近成功:{last_ok}</p>"
+                f"<p style='color:#b00'>{reason}</p>"
+                "<p>其余站点不受影响;恢复后会再发一封恢复通知。此告警同一站点 24 小时至多一封。</p>",
+                f"站点告警:{sc.name} 已连续 {h['consec_fail']} 轮采集失败({what})\n最近成功: {last_ok}\n原因: {reason}\n",
+                sc.key, "alert"))
+        elif alerted and h["consec_fail"] == 0:
+            last_ok = _html.escape(str(h["last_ok_at"]))
+            out.append((
+                f"bidwatch 站点恢复:{sc.name}",
+                f"<p><b>{name}</b> 已恢复采集(最近成功 {last_ok})。</p>",
+                f"站点恢复:{sc.name} 已恢复采集(最近成功 {last_ok})",
+                sc.key, "recover"))
+    return out
+
+
+def _toast(body: str, title: str = "bidwatch") -> None:
+    """桌面提醒,绝不抛异常。"""
+    try:
+        from .notify.desktop import notify as desktop_notify
+        desktop_notify(title, body)
+    except Exception:
+        log.exception("桌面通知失败")
+
+
+def _toast_once(conn, key: str, body: str, title: str = "bidwatch") -> None:
+    """同类提醒每天至多一次(FR-34)。"""
+    today = datetime.now().strftime("%Y-%m-%d")
+    if repo.kv_get(conn, f"toast_{key}_date") == today:
+        return
+    repo.kv_set(conn, f"toast_{key}_date", today)
+    _toast(body, title)
 
 
 def _check_watchdog_heartbeat(conn) -> str | None:
@@ -223,7 +307,7 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
     try:
         adapter_cls = registry.get_adapter(sc.key)
     except registry.SiteNotImplemented as e:
-        out.status, out.error = "error", str(e)
+        out.status, out.error = classify_site_error(str(e)), str(e)
         _write_site_run(conn, run_id, None, out)
         return out
 
@@ -260,7 +344,7 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
             return [it async for it in _gen()]
         items = asyncio.run(_collect())
     except Exception as e:
-        out.status, out.error = "error", f"{type(e).__name__}: {e}"
+        out.status, out.error = classify_site_error(f"{type(e).__name__}: {e}"), f"{type(e).__name__}: {e}"
         log.exception("[%s] 采集异常", sc.key)
         _write_site_run(conn, run_id, window, out)
         repo.health_update(conn, sc.key, ok=False, status="error")

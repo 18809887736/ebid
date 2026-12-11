@@ -116,3 +116,31 @@ def test_scan_seen_supports_incremental_stop(conn):
     repo.scan_seen_prune(conn, keep_days=8)
     days = {r[0] for r in conn.execute("SELECT DISTINCT day FROM scan_seen")}
     assert "2000-01-01" not in days and len(days) == 1
+
+
+def test_backup_verify_and_corrupt(conn, tmp_path: Path):
+    """DATA-21:备份写出后要验证能打开、完整性 ok、公告数一致;坏文件必须被识别出来。"""
+    from bidwatch.storage.backup import BackupError, backup_age_days, latest_backup, verify_backup
+
+    bdir = tmp_path / "backup"
+    conn.execute("INSERT INTO kv (key, value) VALUES ('k', 'v')")
+    conn.commit()
+    target = backup.backup_daily(conn, tmp_path / "test.db", bdir)
+    counts = verify_backup(target)
+    assert counts["notices"] == 0 and counts["kv"] == 1
+    # 旧版本备份(缺后来新增的表)不算损坏
+    old = sqlite3.connect(tmp_path / "old.db")
+    old.execute("CREATE TABLE notices (x INTEGER)")
+    old.execute("CREATE TABLE kv (key TEXT, value TEXT)")
+    old.commit()
+    old.close()
+    assert verify_backup(tmp_path / "old.db")["scan_seen"] is None
+    assert latest_backup(bdir) == target and backup_age_days(bdir) == 0
+    assert repo.kv_get(conn, "last_backup_error") == ""
+    # 损坏的备份:完整性检查必须失败,而不是静默通过
+    bad = bdir / "bidwatch-2000-01-01.db"
+    bad.write_bytes(b"this is not a sqlite file" * 50)
+    with pytest.raises(BackupError):
+        verify_backup(bad)
+    with pytest.raises(BackupError):
+        verify_backup(bdir / "missing.db")

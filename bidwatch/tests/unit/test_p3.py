@@ -24,6 +24,11 @@ def wenv(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(paths_module(), "SPOOL_DIR", tmp_path / "spool")
     conn = db.connect(paths_module().DB_PATH)
     db.init_schema(conn)
+    # 放一份当日备份:看门狗会检查备份是否新鲜可用(DATA-21)
+    import shutil
+    from datetime import date
+    (tmp_path / "backup").mkdir(exist_ok=True)
+    shutil.copy(tmp_path / "test.db", tmp_path / "backup" / f"bidwatch-{date.today()}.db")
     yield conn
     conn.close()
 
@@ -86,6 +91,40 @@ def test_watchdog_site_consec_fail(wenv):
     sent = []
     code = wd.run_watchdog(now=now, notify_fn=lambda t, b: sent.append(b))
     assert code == 2 and any("chnenergy" in s for s in sent)
+
+
+def test_watchdog_alerts_when_backup_missing_or_stale(wenv, tmp_path: Path):
+    from datetime import date
+
+    from bidwatch.storage import backup as backup_mod
+    now = datetime(2026, 12, 10, 9, 30)
+    backup_file = tmp_path / "backup" / f"bidwatch-{date.today()}.db"
+    backup_file.unlink()
+    sent = []
+    code = wd.run_watchdog(now=now, notify_fn=lambda t, b: sent.append(b))
+    assert code == 2 and any("备份不存在" in s for s in sent)
+    # 放一份 6 天前的旧备份(相对 12-11):仍然告警
+    (tmp_path / "backup" / "bidwatch-2026-12-05.db").write_bytes(
+        (tmp_path / "test.db").read_bytes())
+    sent.clear()
+    wd.run_watchdog(now=datetime(2026, 12, 11, 9, 30), notify_fn=lambda t, b: sent.append(b))
+    assert any("6 天前" in s for s in sent)
+
+
+def test_registry_isolates_broken_adapter_module(monkeypatch):
+    """一个适配器模块改坏,只让该站不可用,其余照常;失败原因能被 get_adapter 报出来。"""
+    from bidwatch.sites import registry
+    monkeypatch.setattr(registry, "_MODULES", registry._MODULES + ("broken_module_xyz",))
+    registry.auto_discover()
+    errors = registry.import_errors()
+    assert set(errors) == {"broken_module_xyz"}
+    assert "sgcc" in registry.list_adapters() and "chdtp" in registry.list_adapters()
+    with pytest.raises(registry.SiteNotImplemented, match="导入失败"):
+        registry.get_adapter("broken_module_xyz")
+    # 修好后(模块清单恢复)下一轮即恢复
+    monkeypatch.setattr(registry, "_MODULES", registry._MODULES[:-1])
+    registry.auto_discover()
+    assert registry.import_errors() == {}
 
 
 def test_migrate_legacy_db(tmp_path: Path, wenv):

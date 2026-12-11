@@ -168,3 +168,59 @@ def test_search_hit_does_not_override_exclude(env, monkeypatch):
     titles = {r[0] for r in conn.execute("SELECT title FROM notices")}
     conn.close()
     assert "标题被截断的搜索…" in titles and all("保洁" not in t for t in titles)
+
+def test_site_alert_after_two_failures_throttled_and_recovery(env, monkeypatch, no_real_toast):
+    """设计稿 §9.1:连续 2 轮失败才告警、24h 至多一封、恢复时通知一次;失败原因区分 blocked 与 error(RR-08)。"""
+    import dataclasses
+
+    from bidwatch.notify.mailer import Mailer
+
+    class BoomAdapter(FakeAdapter):
+        async def scrape_list(self, ctx, window):   # type: ignore[override]
+            raise RuntimeError("三个静态列表全部被瑞数挑战,疑似会话未建立")
+            yield  # noqa: F701  (使本函数成为异步生成器,与真实适配器一致)
+
+    monkeypatch.setattr(Mailer, "_channels", lambda self: [])   # 测试里不接真实邮件渠道
+    sent: list[str] = []
+    monkeypatch.setattr(Mailer, "send_notice_mail",
+                        lambda self, subject, html_part, text_part: sent.append(subject) or True)
+    cfg = dataclasses.replace(env, notify_enabled=True)
+
+    monkeypatch.setitem(registry._REGISTRY, "fake", BoomAdapter)
+    engine.run_round(config=cfg, trigger="manual")            # 第 1 轮失败:不告警
+    assert sent == []
+    engine.run_round(config=cfg, trigger="manual")            # 第 2 轮失败:告警一封
+    assert len(sent) == 1 and "站点告警" in sent[0] and sent[0].endswith("(blocked)")
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    assert conn.execute("SELECT status FROM site_runs ORDER BY rowid DESC LIMIT 1").fetchone()[0] == "blocked"
+    assert tuple(conn.execute("SELECT consec_fail, last_alert_kind FROM site_health WHERE site='fake'").fetchone()) == (2, "alerting")
+    engine.run_round(config=cfg, trigger="manual")            # 第 3 轮失败:24 小时内不重复
+    assert len(sent) == 1
+    conn.close()
+
+    monkeypatch.setitem(registry._REGISTRY, "fake", FakeAdapter)
+    engine.run_round(config=cfg, trigger="manual")            # 恢复:通知一次并清除告警状态
+    assert len(sent) == 2 and "站点恢复" in sent[1]
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    assert conn.execute("SELECT last_alert_kind FROM site_health WHERE site='fake'").fetchone()[0] is None
+    conn.close()
+    engine.run_round(config=cfg, trigger="manual")            # 之后不再重复恢复通知
+    assert len(sent) == 2
+
+
+def test_broken_config_exits_2_and_toasts(env, tmp_path: Path, no_real_toast):
+    """RR-09/FR-41:配置写坏不拖垮进程,但要有不依赖邮件的出口。"""
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("schedule:\n  runs: [8:30]\nkeywords:\n  include: [AVC]\n", encoding="utf-8")
+    assert engine.run_round(cfg_path=bad, config=None) == 2
+    assert no_real_toast and no_real_toast[-1][0] == "bidwatch"
+
+
+def test_classify_site_error():
+    assert engine.classify_site_error("华电三个静态列表全部未取得…按 blocked 上报") == "blocked"
+    assert engine.classify_site_error("ego 桥(华能)失败: 华能首页 30 秒内未加载出内容(疑似未过防护)") == "blocked"
+    assert engine.classify_site_error("NameError: name 'x' is not defined") == "error"
+    assert engine.classify_site_error("TimeoutError: 超时(>240s)") == "error"
+    assert engine.classify_site_error("") == "error"

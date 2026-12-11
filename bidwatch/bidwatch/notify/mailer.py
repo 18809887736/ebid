@@ -159,6 +159,23 @@ class Mailer:
             out.append(("agently", None, None))
         return out
 
+    def send_notice_mail(self, subject: str, html_part: str, text_part: str) -> bool:
+        """发送一封与公告无关的通知(站点告警/恢复):主通道→备援,成功一次即算送达;不走送达台账。"""
+        agently_cfg = self.config.raw.get("notify") or {}
+        for name, cfg, password in [c for c in self._channels() if c[0] != "agently"]:
+            try:
+                if self.send(cfg, password, cfg.receiver, subject, html_part, text_part):
+                    return True
+            except Exception as e:
+                log.error("通知邮件发送异常(%s): %s", name, e)
+        receiver = (agently_cfg.get("agently_receiver") or "").strip()
+        if agently_cfg.get("agently_interim") and receiver:
+            try:
+                return bool(agently_send(receiver, subject, html_part, exe=agently_cfg.get("agently_exe")))
+            except Exception as e:
+                log.error("通知邮件 agently 备援异常: %s", e)
+        return False
+
     def send_pending(self, extra_html: str = "", extra_text: str = "",
                      subject_suffix: str = "") -> tuple[str, bool, dict[str, bool]]:
         """发所有待发公告。返回 (mail_status, dual_fail, results);status ∈ sent|partial|dual_fail|no_channels|skipped。"""

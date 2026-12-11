@@ -169,6 +169,18 @@ def run_watchdog(now: datetime | None = None, notify_fn=None) -> int:
     for r in bad:
         alert("站点", f"站点 {r['site']} 连续失败 {r['consec_fail']} 次(最近成功 {r['last_ok_at'] or '从未'})")
 
+    # 6) 备份可用性(DATA-21):备份太久没更新或最近一次失败,数据库损坏时就无法恢复
+    try:
+        from .storage import backup as backup_mod
+        age = backup_mod.backup_age_days(paths.BACKUP_DIR, now)
+        backup_err = repo.kv_get(conn, backup_mod._LAST_BACKUP_ERROR_KEY) or ""
+        if age is None or age > backup_mod.MAX_BACKUP_AGE_DAYS:
+            alert("备份", f"最新备份{'不存在' if age is None else f'是 {age} 天前的'},数据库损坏时无法恢复")
+        elif backup_err:
+            alert("备份", f"最近一次备份不可用:{backup_err[:120]}")
+    except Exception:
+        log.exception("备份检查失败")
+
     # 5) 环境:磁盘 / ego 可执行
     try:
         free_gb = shutil.disk_usage("C:").free / 1024 ** 3

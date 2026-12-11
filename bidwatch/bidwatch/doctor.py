@@ -107,6 +107,41 @@ def run_doctor(ego_smoke: bool = False) -> int:
         checks.append(("WARN", "ego 版本链接", str(e)))
 
     # 任务计划一致性(RR-04)
+    # 适配器模块可导入:改坏一个适配器只应影响该站,但要让 doctor 报出来(FR-11)
+    try:
+        from .sites import registry
+        registry.auto_discover()
+        errors = registry.import_errors()
+        if errors:
+            checks.append(("FAIL", "适配器模块", "; ".join(
+                f"{m} 导入失败:{e[:140]}" for m, e in errors.items())))
+        else:
+            checks.append(("PASS", "适配器模块", f"{len(registry.list_adapters())} 个适配器全部可导入"))
+    except Exception as e:
+        checks.append(("FAIL", "适配器模块", f"检查异常: {e}"))
+
+    # 备份可用性(DATA-21):能列出文件不等于能恢复——只读打开最新备份做完整性检查
+    try:
+        from .storage import backup as backup_mod
+        latest = backup_mod.latest_backup(paths.BACKUP_DIR)
+        if latest is None:
+            checks.append(("WARN", "备份", "还没有备份文件(首轮巡检后生成)"))
+        else:
+            counts = backup_mod.verify_backup(latest)
+            age = backup_mod.backup_age_days(paths.BACKUP_DIR)
+            c = sqlite3.connect(paths.DB_PATH)
+            last_err = (c.execute("SELECT value FROM kv WHERE key='last_backup_error'").fetchone() or [""])[0]
+            c.close()
+            if age > backup_mod.MAX_BACKUP_AGE_DAYS:
+                checks.append(("FAIL", "备份", f"最新备份是 {age} 天前的({latest.name})"))
+            elif last_err:
+                checks.append(("FAIL", "备份", f"最近一次备份报错:{last_err[:150]}"))
+            else:
+                checks.append(("PASS", "备份", f"最新备份 {latest.stem.replace('bidwatch-', '')}:"
+                                                f"完整性 ok,{counts['notices']} 条公告"))
+    except Exception as e:
+        checks.append(("FAIL", "备份", f"最新备份不可用:{str(e)[:160]}"))
+
     try:
         from .watchdog import HEARTBEAT_MAX_AGE, heartbeat_age, heartbeat_text
         age = heartbeat_age()
