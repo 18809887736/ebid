@@ -390,7 +390,14 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
                 async for it in adapter.scrape_list(ctx=ctx, window=window):
                     yield it
             return [it async for it in _gen()]
-        items = asyncio.run(_collect())
+        # FR-14:分站超时——某个站卡住只跳过该站,不拖垮整轮(同步阻塞的请求要等当前这一次返回后才会被打断)
+        items = asyncio.run(asyncio.wait_for(_collect(), timeout=max(5, int(meta.timeout_s))))
+    except (asyncio.TimeoutError, TimeoutError):
+        out.status, out.error = "error", f"超时:采集超过 {meta.timeout_s} 秒仍未结束,已跳过该站(FR-14)"
+        log.error("[%s] %s", sc.key, out.error)
+        _write_site_run(conn, run_id, window, out)
+        repo.health_update(conn, sc.key, ok=False, status="error")
+        return out
     except Exception as e:
         out.status, out.error = classify_site_error(f"{type(e).__name__}: {e}"), f"{type(e).__name__}: {e}"
         log.exception("[%s] 采集异常", sc.key)

@@ -1,18 +1,24 @@
 # RUNBOOK — bidwatch 运维手册(OPS-08)
 
+> **在这台机器的命令行里不要直接敲 `python`**:PATH 里微软商店的占位程序(`WindowsApps\python.exe`)排在 miniconda 之前,
+> 直接敲 `python -m bidwatch …` 什么也不会执行,看起来像成功了却没有效果(此前 `auth set` 两次没生效就是这个原因)。
+> 本手册的命令一律写成 `bw <子命令>`,即 `bidwatch\bw.bat`(在 `bidwatch` 目录下执行);它会用 bidwatch 实际所在的解释器。
+> 双击也可以:`status.bat` 看运行状态,`run-round.bat` 手动加跑一轮。
+
+
 > 2026-12-11 · 配套 docs/design/架构设计.md §11/§14;所有命令在 `C:\work\ebid\bidwatch\` 下执行。
 
 ## 1. 日常三条命令
 
 | 场景 | 命令 |
 |---|---|
-| 手动加跑一轮(全站) | `python -m bidwatch run` |
-| 单站补查 | `python -m bidwatch run --site chnenergy` |
-| 查历史公告 | `python -m bidwatch history --kw AVC --days 7` |
-| 导出 CSV | `python -m bidwatch history --days 30 --export runtime\export.csv` |
-| 词库预演(改词前) | `python -m bidwatch vocab` |
-| 看运行状态 | `python -m bidwatch status`(最近几轮、各站、待发、看门狗、计划任务的下次运行时间) |
-| 自检 | `python -m bidwatch doctor` |
+| 手动加跑一轮(全站) | `bw run` |
+| 单站补查 | `bw run --site chnenergy` |
+| 查历史公告 | `bw history --kw AVC --days 7` |
+| 导出 CSV | `bw history --days 30 --export runtime\export.csv` |
+| 词库预演(改词前) | `bw vocab` |
+| 看运行状态 | `bw status`(最近几轮、各站、待发、看门狗、计划任务的下次运行时间) |
+| 自检 | `bw doctor` |
 
 日常巡检由任务计划自动执行(ebid-round-0830 / ebid-round-1430),看门狗每小时第 7 分运行一次(ebid-watchdog,由 24 个每日触发器组成)。看门狗每次运行写一条心跳;巡检轮次、日报和 `doctor` 都会核对它,超过 3 小时没有心跳就提醒——看门狗自己停了也能被发现。
 
@@ -20,11 +26,11 @@
 
 ```powershell
 # 首次部署或升级代码后
-python -m bidwatch doctor                 # 必须 0 FAIL
-python -m bidwatch install-tasks --apply  # 注册 3 个计划任务(--remove 卸载)
+bw doctor                 # 必须 0 FAIL
+bw install-tasks --apply  # 注册 3 个计划任务(--remove 卸载)
 # 邮件凭据(一次性,DPAPI 加密存 runtime/secrets.json):
-python -m bidwatch auth set smtp_primary   # 交互输入(输入时不回显)
-python -m bidwatch auth set smtp_primary --code-file runtime\qq_code.txt
+bw auth set smtp_primary   # 交互输入(输入时不回显)
+bw auth set smtp_primary --code-file runtime\qq_code.txt
 #   文件通道(推荐):文件里一行账号、一行授权码,读取并校验成功后自动删除该明文文件;
 #   不经终端输入——隐藏式输入在部分终端里读不到内容。
 # 当前:SMTP(QQ)是主通道;agently 是备援(auth login 已授权);
@@ -54,7 +60,7 @@ python -m bidwatch auth set smtp_primary --code-file runtime\qq_code.txt
 |---|---|
 | 没收到日报/新标邮件 | 查 `mail_status`(runs 表或日志);agently 报 auth → 重新 `agently-cli auth login`;SMTP 报 auth → 授权码重生成+`auth set` |
 | 任务没跑 | `doctor` 看任务计划段;`Start-ScheduledTask ebid-round-0830` 手动点燃;确认机器唤醒(StartWhenAvailable 补跑) |
-| 日报或邮件里出现「看门狗已 N 小时没有运行」,或 `doctor` 的「看门狗心跳」为 FAIL | `python -m bidwatch install-tasks --apply` 重新注册(会当场复核三个任务);确认任务计划服务在运行 |
+| 日报或邮件里出现「看门狗已 N 小时没有运行」,或 `doctor` 的「看门狗心跳」为 FAIL | `bw install-tasks --apply` 重新注册(会当场复核三个任务);确认任务计划服务在运行 |
 | 某站连续 error/blocked | `history`/日志看该站;blocked=反爬升级,人工浏览器确认站点是否改版 |
 | pending 积压 toast | 修邮件通道;恢复后下一轮自动补发 |
 | 磁盘 toast | 清理 C 盘(<2GB 告警);备份在 `runtime/backup/` 可删旧的 |
@@ -64,7 +70,7 @@ python -m bidwatch auth set smtp_primary --code-file runtime\qq_code.txt
 Playwright 版本固定在 `pyproject.toml`（当前 1.64.1），浏览器构建与它绑定。升级步骤：
 
 1. 改 `pyproject.toml` 里的版本号，执行 `pip install -e bidwatch` 与 `python -m playwright install chromium`。
-2. 跑单测 `python -m pytest tests/unit -q`，再跑真站标定：`python -m bidwatch selftest --site chdtp --live` 与 `--site sgcc --live`（这两个站依赖浏览器过防护）。
+2. 跑单测 `python -m pytest tests/unit -q`，再跑真站标定：`bw selftest --site chdtp --live` 与 `--site sgcc --live`（这两个站依赖浏览器过防护）。
 3. 任一步失败就回退版本号并重装；通过后再观察一轮灰度站的采集结果。
 
 ## 6. 备份与恢复
@@ -81,16 +87,16 @@ Playwright 版本固定在 `pyproject.toml`（当前 1.64.1），浏览器构建
 ```
 
 - 灰度期间该站的命中只记录为 `gray` 状态,不进待发队列、不发信;日报里仍能看到它的扫描数和命中数。
-- 查看灰度命中:`python -m bidwatch history --status gray --site <站点代号>`;用 `vocab` 预演词库效果。
+- 查看灰度命中:`bw history --status gray --site <站点代号>`;用 `vocab` 预演词库效果。
 - 观察至少 3 天(覆盖一次空窗和一次故障)后,把 `gray` 改成 `false`(或删掉)即转正:之后的新命中正常发信;灰度期间已记录的命中不补发。
 
 ## 8. 回滚(OPS-09)
 
 每个可用版本都打了标签(`git tag` 查看)。回滚就是把工作区切回那个标签:
 
-1. 用 `python -m bidwatch status` 确认最近一轮已经结束(没有正在跑的轮次)。
+1. 用 `bw status` 确认最近一轮已经结束(没有正在跑的轮次)。
 2. `cd C:\work\ebid && git status`(先看有没有未提交的改动),然后 `git switch --detach <标签>`。
-3. `cd bidwatch && python -m pytest tests/unit -q`,再 `python -m bidwatch doctor`,最后手动跑一轮 `python -m bidwatch run`。
+3. `cd bidwatch && python -m pytest tests/unit -q`,再 `bw doctor`,最后手动跑一轮 `bw run`。
 4. 要回到最新版本:`git switch main`。
 
 数据库向前兼容:新版本多出来的表,旧版本会忽略;回滚后这些表仍在,重新升级时接着用。

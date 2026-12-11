@@ -42,3 +42,11 @@ def test_exclude_beats_content():
 
 def test_empty_title_safe():
     assert not M.classify_title("").matched
+
+
+def test_fullwidth_and_halfwidth_are_equivalent():
+    """FR-25:全角字母数字与半角等价——「ＡＶＣ」「ＡＧＣ」要能命中词库里的「AVC」「AGC」。"""
+    assert M.classify_title("某电厂ＡＶＣ系统改造招标公告").matched_by == "avc|标题"
+    wide = KeywordMatcher(include=["ＡＧＣ"])   # 词库本身写成全角也一样
+    assert wide.classify_title("AGC 调节系统采购").matched
+    assert M.classify_title("ＡＢＣ 普通公告").matched is False

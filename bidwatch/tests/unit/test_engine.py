@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+import asyncio
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -445,4 +447,32 @@ def test_failed_category_request_is_not_a_quiet_day(env, monkeypatch):
     row = conn.execute("SELECT status, error FROM site_runs ORDER BY rowid DESC LIMIT 1").fetchone()
     assert row["status"] == "error" and "请求失败" in row["error"]
     assert conn.execute("SELECT consec_fail FROM site_health WHERE site='fake'").fetchone()[0] == 1
+    conn.close()
+
+
+def test_site_timeout_skips_only_that_site(env, monkeypatch):
+    """FR-14:某个站采集超过自己的超时时间 → 只跳过该站并计失败,整轮照常结束。"""
+
+    class SlowAdapter(FakeAdapter):
+        meta = SiteMeta(name="slow", display_name="慢站", base_url="http://slow", node="http", timeout_s=1)
+
+        async def scrape_list(self, ctx, window):   # type: ignore[override]
+            await asyncio.sleep(30)
+            yield NoticeItem(site="slow", notice_type="招标公告", native_id="x",
+                             title="AVC 公告", url="http://slow/x", pub_date="2026-12-10")
+
+    monkeypatch.setitem(registry._REGISTRY, "slow", SlowAdapter)
+    slow = dataclasses_replace(env, sites={
+        "fake": env.sites["fake"],
+        "slow": SiteConfig(key="slow", name="慢站", url="http://slow", enabled=True),
+    })
+    started = time.monotonic()
+    code = engine.run_round(config=slow, trigger="manual")
+    assert time.monotonic() - started < 15          # 没有被慢站拖满 30 秒
+    assert code == 2                                 # 慢站失败 → 退出码 2;另一站照常处理
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    rows = {r["site"]: dict(r) for r in conn.execute("SELECT site, status, error FROM site_runs")}
+    assert rows["slow"]["status"] == "error" and "超时" in rows["slow"]["error"]
+    assert rows["fake"]["status"] == "ok"
     conn.close()

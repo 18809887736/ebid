@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import AsyncIterator
 
 from ..nodes.local import LocalBrowser
@@ -124,7 +125,20 @@ class ChdtpAdapter(SiteAdapter):
                     await page.execute_script("window.stop()")
                 except Exception:
                     pass
-            await page.wait_for_timeout(6000)   # 瑞数挑战完成 + 帧渲染
+            # 确定性等待(SITE-11、FR-15):不再固定等 6 秒,而是等三个列表帧都出现为止——
+            # 至少等 3 秒让瑞数挑战完成,最多等 20 秒
+            started = time.monotonic()
+            while True:
+                await page.wait_for_timeout(500)
+                elapsed = time.monotonic() - started
+                found = {marker for frame in page.frames for _, marker in _LIST_FRAMES
+                         if marker in (frame.url or "")}
+                if len(found) == len(_LIST_FRAMES) and elapsed >= 3:
+                    break
+                if elapsed >= 20:
+                    log.warning("华电列表帧未在 20 秒内全部出现(已有 %d/%d),按现有帧继续",
+                                len(found), len(_LIST_FRAMES))
+                    break
 
             # 配方 1(同源帧采集):浏览器自载的静态列表帧必然通过瑞数;收 frame 的 contentDocument HTML
             html_by_marker: dict[str, str] = {}

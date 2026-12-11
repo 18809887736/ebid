@@ -41,6 +41,9 @@ def run_doctor(ego_smoke: bool = False) -> int:
     # 时钟(OPS-05):计划任务靠本机时钟,偏差过大会让轮次整体偏移而无人察觉
     checks.append(_clock_check())
 
+    # 命令入口:在命令行里直接敲 python 是否就是当前解释器(落到微软商店占位程序时命令会静默无效)
+    checks.append(_interpreter_check())
+
     cfg = None
     try:
         cfg = load_config(paths.CONFIG_PATH)
@@ -246,3 +249,29 @@ def _clock_check() -> tuple[str, str, str]:
         return ("FAIL", "时钟", f"本机时间与网络时间相差 {skew / 60:.0f} 分钟,计划任务会跟着偏移;"
                                "请校准系统时间")
     return "WARN", "时钟", "无法校时(网络不可达或对方没有返回时间)"
+
+
+def _interpreter_check() -> tuple[str, str, str]:
+    """命令行里直接敲 python 会落到哪个解释器。
+
+    这台机器的 PATH 里,微软商店的占位程序(WindowsApps\python.exe)排在 miniconda 之前:直接敲
+    `python -m bidwatch ...` 什么也不会执行,看起来像命令成功了却没有效果。所以一律用 `bw`。
+    """
+    import os
+    import subprocess
+
+    try:
+        proc = subprocess.run(["cmd", "/c", "where python"], capture_output=True, text=True,
+                              errors="replace", timeout=20)
+        lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+    except Exception as e:
+        return "WARN", "命令入口", f"无法判断命令行里的 python 指向哪里: {str(e)[:80]}"
+    if not lines:
+        return "WARN", "命令入口", "命令行里找不到 python;请用 bw"
+    same = os.path.normcase(os.path.realpath(lines[0])) == os.path.normcase(os.path.realpath(sys.executable))
+    if same:
+        return "PASS", "命令入口", "命令行里的 python 就是当前解释器;也可以用 bw"
+    if "WindowsApps" in lines[0]:
+        return ("WARN", "命令入口", "直接敲 python 会落到微软商店的占位程序,不执行任何代码——"
+                "请用 bw;或在「设置 → 应用 → 高级应用设置 → 应用执行别名」里关掉 python.exe 与 python3.exe")
+    return "WARN", "命令入口", f"命令行里的 python 是另一个解释器({lines[0]});请用 bw"

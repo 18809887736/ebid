@@ -13,10 +13,12 @@
 | `old/` | v1、V2 方案与评审记录、已封存的 mock 测试站 | 遗留 |
 | `md/`、[`docs/legacy/`](docs/legacy/) | v2.1 方案文档与早期需求稿 | 遗留,仅作历史参考 |
 
-常用命令(在 `bidwatch/` 下执行):
+常用命令(在 `bidwatch/` 下执行,一律用 `bw`,不要直接敲 `python`——本机 PATH 里 `python` 先落到微软商店的占位程序,什么也不执行):
 
 ```powershell
-python -m bidwatch status    # 运行状态:最近几轮、各站、待发、看门狗、计划任务
-python -m bidwatch doctor    # 自检
-python -m bidwatch run       # 手动加跑一轮
+.\bw status      # 运行状态:最近几轮、各站、待发、看门狗、计划任务
+.\bw doctor      # 自检
+.\bw run         # 手动加跑一轮
 ```
+
+也可以双击:`status.bat`(看运行状态)、`run-round.bat`(手动加跑一轮)。

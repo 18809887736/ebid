@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 
 
@@ -25,12 +26,17 @@ class MatchResult:
 class KeywordMatcher:
     def __init__(self, include: list[str], batch_penetrate: list[str] | None = None,
                  exclude: list[str] | None = None):
-        self.include = [w.strip().lower() for w in include if str(w).strip()]
-        self.batch_penetrate = [w.strip().lower() for w in (batch_penetrate or []) if str(w).strip()]
-        self.exclude = [w.strip().lower() for w in (exclude or []) if str(w).strip()]
+        self.include = [self._norm(w) for w in include if str(w).strip()]
+        self.batch_penetrate = [self._norm(w) for w in (batch_penetrate or []) if str(w).strip()]
+        self.exclude = [self._norm(w) for w in (exclude or []) if str(w).strip()]
+
+    @staticmethod
+    def _norm(text: str) -> str:
+        """匹配前的归一化:全半角与兼容字符统一(NFKC)后再转小写——「ＡＶＣ」能匹配「AVC」(FR-25)。"""
+        return unicodedata.normalize("NFKC", text or "").lower()
 
     def _hit(self, words: list[str], text: str) -> str | None:
-        low = (text or "").lower()
+        low = self._norm(text)
         for w in words:
             if w and w in low:
                 return w
