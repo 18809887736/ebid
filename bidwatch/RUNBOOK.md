@@ -22,7 +22,10 @@
 python -m bidwatch doctor                 # 必须 0 FAIL
 python -m bidwatch install-tasks --apply  # 注册 3 个计划任务(--remove 卸载)
 # 邮件凭据(一次性,DPAPI 加密存 runtime/secrets.json):
-python -m bidwatch auth set smtp_primary   # QQ 授权码(若用 SMTP 终态)
+python -m bidwatch auth set smtp_primary   # 交互输入(输入时不回显)
+python -m bidwatch auth set smtp_primary --code-file runtime\qq_code.txt
+#   文件通道(推荐):文件里一行账号、一行授权码,读取并校验成功后自动删除该明文文件;
+#   不经终端输入——隐藏式输入在部分终端里读不到内容。
 # 当前生效通道为 agently 过渡通道(auth login 已授权);
 # token 过期表现为 mail 阶段 auth 报错 → 重新 agently-cli auth login(链接发用户点击)
 ```

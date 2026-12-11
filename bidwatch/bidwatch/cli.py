@@ -28,6 +28,8 @@ def main(argv: list[str] | None = None) -> int:
     p_auth = sub.add_parser("auth", help="凭据管理(DPAPI)")
     p_auth.add_argument("auth_cmd", nargs="?", default="status", choices=["set", "status"])
     p_auth.add_argument("channel", nargs="?", default=None)
+    p_auth.add_argument("--code-file", default=None,
+                        help="从文件读取账号与授权码(不经终端输入;一行账号、一行授权码,读取成功后删除该文件)")
 
     p_slot = sub.add_parser("run-scheduled", help="按 config.schedule.runs 补跑当日漏掉的槽位(任务计划入口)")
 
@@ -149,7 +151,8 @@ def main(argv: list[str] | None = None) -> int:
         return _mail_test()
 
     if args.cmd == "auth":
-        return _auth(getattr(args, "auth_cmd", "status"), getattr(args, "channel", None))
+        return _auth(getattr(args, "auth_cmd", "status"), getattr(args, "channel", None),
+                     getattr(args, "code_file", None))
 
     print(f"「{args.cmd}」尚未实现——分期见 docs/design/架构设计.md §17。")
     return exitcodes.ALERT
@@ -198,10 +201,53 @@ def _mail_test() -> int:
     return exitcodes.OK if ok_all else exitcodes.ALERT
 
 
-def _auth(cmd: str, channel: str | None) -> int:
-    """auth set <channel>:写入 DPAPI 凭据库;auth status:查看配置状态。"""
-    import getpass
+def _mask_addr(addr: str) -> str:
+    at = addr.find("@")
+    return (addr[:2] + "***" + addr[at:]) if at > 2 else "***"
 
+
+def _parse_code_file(path_str: str) -> tuple[str | None, str]:
+    """文件通道的解析:账号=含 @ 的那一行;授权码=其余最后一个非空行(允许「授权码: xxx」这类前缀)。"""
+    from pathlib import Path
+    p = Path(path_str)
+    if not p.exists():
+        raise ValueError(f"文件不存在: {p}")
+    user, code = None, ""
+    for ln in p.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        value = ln.strip()
+        for sep in (":", "：", "="):
+            if sep in value and len(value.split(sep, 1)[1].strip()) >= 8:
+                value = value.split(sep, 1)[1].strip()
+        value = value.strip().strip('"').strip("'")
+        if "@" in value and " " not in value:
+            user = value
+        elif value:
+            code = value
+    return user, code
+
+
+def _store_credential(channel: str, user: str, password: str) -> int:
+    """写入 DPAPI 凭据库并回读校验;输出里不出现授权码本身。"""
+    from . import paths, secrets
+    secrets.store_password(channel, user, password)
+    store_path = paths.RUNTIME_DIR / "secrets.json"
+    if not store_path.exists():
+        print(f"[FAIL] 写入后文件仍不存在: {store_path}(请把本行与上面的报错发给我)")
+        return exitcodes.ALERT
+    check = secrets.load_password(channel)
+    if not check or check[1] != password:
+        print("[FAIL] 写入后回读校验不一致,请重试")
+        return exitcodes.ALERT
+    print(f"[OK] {channel} 凭据已写入并回读校验通过: {store_path}"
+          f"(账号 {_mask_addr(user)},授权码 {len(password)} 位)")
+    return exitcodes.OK
+
+
+def _auth(cmd: str, channel: str | None, code_file: str | None = None) -> int:
+    """auth set <channel> [--code-file 文件]:写入 DPAPI 凭据库;auth status:查看配置状态。
+
+    文件通道不经终端输入——隐藏式密码输入在部分终端里读不到内容,是此前两次写入失败的可能原因。
+    """
     from . import paths, secrets
     from .config import load_config, ConfigError
 
@@ -231,18 +277,35 @@ def _auth(cmd: str, channel: str | None) -> int:
             print(f"[配置错误] {e}")
             return exitcodes.ALERT
         cfg = getattr(config, channel)
-        user = (cfg.sender if cfg else "") or input("发件账号(sender): ").strip()
-        password = getpass.getpass("SMTP 授权码/密码: ")
+        # 发件账号默认顺序:config 的 sender → receiver → 收件人(agently);单用户自发自收场景下三者相同
+        default_user = ((cfg.sender if cfg else "") or (cfg.receiver if cfg else "")
+                        or ((config.raw.get("notify") or {}).get("agently_receiver") or ""))
+        if code_file:
+            try:
+                file_user, password = _parse_code_file(code_file)
+            except ValueError as e:
+                print(f"[FAIL] {e}")
+                return exitcodes.ALERT
+            user = file_user or default_user
+        else:
+            import getpass
+            user = default_user or input("发件账号(sender): ").strip()
+            password = getpass.getpass("SMTP 授权码/密码: ")
         if not password:
-            print("密码为空,取消")
+            print("授权码为空,取消")
             return exitcodes.ALERT
-        secrets.store_password(channel, user, password)
-        store_path = paths.RUNTIME_DIR / "secrets.json"
-        if not store_path.exists():
-            print(f"[FAIL] 写入后文件仍不存在: {store_path}(请把本行与上面的报错发给我)")
+        if len(password) < 8 or any(ch.isspace() for ch in password):
+            print(f"[FAIL] 授权码格式不像授权码(读到 {len(password)} 位或含空格),未写入")
             return exitcodes.ALERT
-        print(f"[OK] {channel} 凭据已写入: {store_path}")
-        return exitcodes.OK
+        if not user or "@" not in user:
+            print("[FAIL] 发件账号缺失或不像邮箱地址,未写入")
+            return exitcodes.ALERT
+        rc = _store_credential(channel, user, password)
+        if rc == exitcodes.OK and code_file:
+            from pathlib import Path as _P
+            _P(code_file).unlink(missing_ok=True)   # 明文授权码文件用完即删
+            print(f"已删除明文文件: {code_file}")
+        return rc
 
     print(f"未知 auth 子命令: {cmd}")
     return exitcodes.ALERT
