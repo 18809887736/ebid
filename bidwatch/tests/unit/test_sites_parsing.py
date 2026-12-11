@@ -122,3 +122,45 @@ def test_ego_build_code_embeds_params():
     assert code.startswith("globalThis.__BW = {" + '"task": "chng"')
     assert '"keywords": ["A&B", "自动电压"]' in code and '"pages": 3' in code
     assert "await import('file:///" in code and "ego_bridge.mjs" in code
+
+
+def test_cweme_uses_numeric_id_for_detail():
+    """犀维详情接口只认数字 id(传 gg_id 返回空):标识与链接都必须用数字 id。"""
+    from bidwatch.sites.cweme import detail_text, detail_url, native_id_of, pdf_obj_id
+    item = {"id": 1925693, "gg_id": "8af894dda1fb770401a25fd6ebf113d0", "message_title": "【某电厂】招标公告"}
+    assert native_id_of(item) == "1925693"
+    assert detail_url("1925693", "招标公告").endswith("/zbggDetail.jsp?id=1925693")
+    assert detail_url("1925693", "非招标公告").endswith("/fzbggDetail.jsp?id=1925693")
+    assert native_id_of({"gg_id": "abc"}) == "abc"
+    assert pdf_obj_id("http://bid.cdt-ec.com/dtdzzb/cgUploadController.do?downLoadFileOut&extend=pdf&objId=8af894dda1fb") == "8af894dda1fb"
+    assert pdf_obj_id("") is None and pdf_obj_id(None) is None
+    data = {"message_title": "【某电厂】招标公告", "pro_overvier": "<p>本项目含&nbsp;AVC 系统</p>",
+            "bid_tenderer": "某电厂", "message_content": "无文本内容", "deadline": ""}
+    text = detail_text(data, "招标公告 全文")
+    assert text.startswith("【某电厂】招标公告")
+    assert "项目概况:本项目含 AVC 系统" in text and "招标人:某电厂" in text and "正文:招标公告 全文" in text
+    assert "无文本内容" not in text and "截止时间" not in text
+    assert detail_text(None) is None and detail_text({"message_title": ""}) is None
+    assert detail_text({"message_title": "只有标题"}) == "只有标题"
+
+
+def test_pdf_text_extraction_keeps_raw_and_compact():
+    import fitz
+
+    from bidwatch.sites.pdf_text import extract_pdf_text
+    assert extract_pdf_text(b"not a pdf") is None and extract_pdf_text(b"") is None
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 100), "AVC auto", fontname="helv")
+    try:
+        page.insert_text((72, 130), "自动电压控制装置 采购", fontname="china-s")
+    except Exception:
+        pass
+    data = doc.tobytes()
+    doc.close()
+    text = extract_pdf_text(data)
+    assert text is not None and "AVC" in text
+    raw, compact = text.split("\n[无空白版]\n")
+    assert " " not in compact            # 去空白版:跨空格的关键词也能子串命中
+    if "自动电压" in raw:
+        assert "自动电压控制装置采购" in compact

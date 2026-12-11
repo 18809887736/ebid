@@ -10,6 +10,12 @@
     }
   ],
   "live": {
-    "min_items": 1
+    "min_items": 1,
+    "known": [
+      {
+        "url": "https://gd-prod.oss-cn-beijing.aliyuncs.com/upload/cms/article/inquireOne/10259212.html",
+        "title_contains": "河北公司国能沧东电厂询价-河北公司-沧东公司-2026年AVC装置设备物资采购（有附件）询价采购"
+      }
+    ]
   }
 }

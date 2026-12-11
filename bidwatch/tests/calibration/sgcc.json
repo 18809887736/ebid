@@ -12,6 +12,12 @@
     }
   ],
   "live": {
-    "min_items": 10
+    "min_items": 10,
+    "known": [
+      {
+        "url": "https://ecp.sgcc.com.cn/ecp2.0/portal/#/doc/doci-change/2612093238199187_2018032700291334",
+        "title_contains": "国网湖北电力2026年物资类第二次用户受托工程框架协议公开招标采购变更公告"
+      }
+    ]
   }
 }

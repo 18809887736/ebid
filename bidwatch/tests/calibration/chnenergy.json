@@ -7,6 +7,12 @@
     }
   ],
   "live": {
-    "min_items": 50
+    "min_items": 50,
+    "known": [
+      {
+        "url": "http://www.chnenergybidding.com.cn/bidweb/001/001002/001002003/20261209/6d43fce7-a725-4576-8978-fb55f349d599.html",
+        "title_contains": "宁夏电力中卫发电基于大数据挖掘的一次调频负荷精准控制研究与运用服务公开招标项目招标公告"
+      }
+    ]
   }
 }

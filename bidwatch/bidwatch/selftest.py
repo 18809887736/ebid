@@ -125,6 +125,16 @@ def run_selftest(site: str, live: bool = False) -> int:
             ok = len(items) >= min_live
             results.append(("PASS" if ok else "FAIL", "live 真站采集",
                             f"{len(items)} 条(≥{min_live})"))
+            # ACC-02:已知的历史公告用同样方式仍能取回(站点改版或链接失效时会在这里暴露)
+            for known in live_expect.get("known", []):
+                try:
+                    text = asyncio.run(adapter.scrape_detail(ctx=None, url=known["url"]))
+                except Exception:
+                    text = None
+                hit = bool(text) and known["title_contains"] in text
+                results.append(("PASS" if hit else "FAIL",
+                                f"live 已知公告 {known['title_contains'][:16]}…",
+                                "仍能取回" if hit else "取不到或标题对不上(站点可能改版)"))
         except Exception as e:
             results.append(("FAIL", "live 真站采集", f"{type(e).__name__}: {str(e)[:100]}"))
 

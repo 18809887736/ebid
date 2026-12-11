@@ -7,6 +7,13 @@
     }
   ],
   "live": {
-    "min_items": 20
+    "min_items": 20,
+    "known": [
+      {
+        "url": "https://www.cweme.cn/cweme-index/webpage/jsp/zbggDetail.jsp?id=1924376",
+        "title_contains": "【广东粤电博贺能源有限公司1-4号锅炉四管防磨防爆专项检查项目】招标公告",
+        "_note": "详情经 fzggDetail 接口(只认数字 id)取回;正文在 PDF 附件里"
+      }
+    ]
   }
 }

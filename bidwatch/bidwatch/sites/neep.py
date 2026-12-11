@@ -134,6 +134,8 @@ class NeepAdapter(SiteAdapter):
             resp = http.http_get(self.session, url)
             if resp.status_code != 200:
                 return None
+            # 详情页放在对象存储上,响应头不带字符集:不显式指定就会按西欧编码解成乱码,关键词全部对不上
+            resp.encoding = "utf-8"
             import html as _html
             text = _TAG_RE.sub(" ", resp.text)
             text = _html.unescape(text)

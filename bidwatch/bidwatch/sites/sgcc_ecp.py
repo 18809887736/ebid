@@ -141,13 +141,16 @@ class SgccEcpAdapter(SiteAdapter):
             yield it
 
     async def scrape_detail(self, ctx, url: str) -> str | None:
+        """详情页文本(2026-12-11 实测:页面上只有标题与项目元信息,招标内容在附件里,附件须登录才能下载——
+        所以国网的批次穿透只能匹配标题与元信息;页面常把标题断成两行,因此附带去空白版)。"""
+        from .pdf_text import raw_and_compact
         async with LocalBrowser(headless=self.headless) as lb:
             page = await lb.new_page()
             try:
                 await page.goto(url, wait_until="domcontentloaded", timeout=45000)
                 await page.wait_for_timeout(3000)
                 text = await page.evaluate("() => document.body ? document.body.innerText : ''")
-                return text.strip() or None
+                return raw_and_compact(text, max_chars=8000)
             except Exception as e:
                 log.warning("国网详情打开失败(%s): %s", url, e)
                 return None

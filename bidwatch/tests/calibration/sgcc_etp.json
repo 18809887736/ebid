@@ -15,6 +15,12 @@
     }
   ],
   "live": {
-    "min_items": 15
+    "min_items": 15,
+    "known": [
+      {
+        "url": "https://sgccetp.com.cn/portal/#/doc/doci-bid/2026121023284238_2018032700291334",
+        "title_contains": "国网天津市电力公司2027年原集体企业和各级产业单位市场化项目第一次物资授权联合框架协议公开招标"
+      }
+    ]
   }
 }
