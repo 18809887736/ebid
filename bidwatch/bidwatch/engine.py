@@ -107,7 +107,12 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
         outcomes: list[SiteOutcome] = []
         codes: list[int] = []
         for sc in targets:
-            outcome = _run_site(conn, sc, matcher, config, from_date, first_run)
+            # FR-42 增量停止:适配器可经 ctx 询问"已扫描见过"的条目(scan_seen 表)
+            site_ctx = {
+                "scan_new": lambda items, _s=sc.key: repo.scan_seen_new_count(conn, _s, items),
+                "scan_add": lambda items, _s=sc.key: repo.scan_seen_add(conn, _s, items),
+            }
+            outcome = _run_site(conn, sc, matcher, config, from_date, first_run, ctx=site_ctx)
             outcomes.append(outcome)
             if outcome.alerting():
                 codes.append(exitcodes.ALERT)
@@ -171,7 +176,7 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
 
 
 def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
-              from_date: str | None, first_run: bool) -> SiteOutcome:
+              from_date: str | None, first_run: bool, ctx: dict | None = None) -> SiteOutcome:
     out = SiteOutcome(key=sc.key)
     try:
         adapter_cls = registry.get_adapter(sc.key)
@@ -208,7 +213,7 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
     try:
         async def _collect():
             async def _gen():
-                async for it in adapter.scrape_list(ctx=None, window=window):
+                async for it in adapter.scrape_list(ctx=ctx, window=window):
                     yield it
             return [it async for it in _gen()]
         items = asyncio.run(_collect())

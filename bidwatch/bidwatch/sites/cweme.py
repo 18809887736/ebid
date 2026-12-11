@@ -48,6 +48,8 @@ class CwemeAdapter(SiteAdapter):
         self._warmed = False
 
     async def scrape_list(self, ctx, window) -> AsyncIterator[NoticeItem]:
+        scan_new = (ctx or {}).get("scan_new")
+        scan_add = (ctx or {}).get("scan_add")
         if not self._warmed:
             # 先开列表页拿同源会话 Cookie(03 §4 已验证流程)
             try:
@@ -75,6 +77,20 @@ class CwemeAdapter(SiteAdapter):
                     log.warning("%s 第 %d 页接口失败: %s", notice_type, page_no, e)
                     break
                 log.info("%s 第 %d 页: %d 条", notice_type, page_no, len(items))
+                # FR-42 增量停止:整页均已扫描见过 → 本页照常产出后停止翻页(接口按发布时间倒序)
+                pairs = []
+                for it in items:
+                    t = (it.get("message_title") or "").strip()
+                    gid = str(it.get("gg_id") or it.get("id") or "")
+                    if t and gid:
+                        page = "fzbggDetail" if notice_type == "非招标公告" else "zbggDetail"
+                        pairs.append((t, f"{_BASE}/cweme-index/webpage/jsp/{page}.jsp?id={gid}"))
+                stop_incremental = False
+                if scan_new and pairs:
+                    new = scan_new(pairs)
+                    if scan_add:
+                        scan_add(pairs)
+                    stop_incremental = (new == 0)
                 for it in items:
                     gg_id = str(it.get("gg_id") or it.get("id") or "")
                     title = (it.get("message_title") or "").strip()
@@ -89,6 +105,9 @@ class CwemeAdapter(SiteAdapter):
                         deadline=norm_time(it.get("deadline")),   # DATA-25 一级字段
                         purchaser=(it.get("bid_tenderer") or "").strip() or None,
                     )
+                if stop_incremental:
+                    log.info("%s 增量停止: 第 %d 页整页已见", notice_type, page_no)
+                    break
                 if len(items) < _LIMIT:
                     break  # 该类翻完
 

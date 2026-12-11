@@ -87,6 +87,13 @@ CREATE TABLE IF NOT EXISTS site_health (
   window_start TEXT
 );
 
+CREATE TABLE IF NOT EXISTS scan_seen (
+  site TEXT NOT NULL,
+  fp TEXT NOT NULL,
+  day TEXT NOT NULL,
+  PRIMARY KEY (site, fp)
+);
+
 CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY,
   value TEXT

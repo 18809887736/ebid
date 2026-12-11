@@ -189,6 +189,38 @@ def health_update(conn: sqlite3.Connection, site: str, *, ok: bool, status: str 
     conn.commit()
 
 
+# ---------- scan_seen(FR-42 增量停止:已扫描指纹,按日滚动) ----------
+
+def _fp(site: str, title: str, url: str) -> str:
+    import hashlib
+    return hashlib.sha256((site + "|" + str(title) + "|" + str(url)).encode()).hexdigest()[:16]
+
+
+def scan_seen_new_count(conn: sqlite3.Connection, site: str, items: list) -> int:
+    """items: [(title, url)];返回本轮未见过的条数(FR-42)。"""
+    if not items:
+        return 0
+    pairs = [(_fp(site, t, u), t, u) for t, u in items]
+    marks = ",".join("?" for _ in pairs)
+    known = {r[0] for r in conn.execute(
+        f"SELECT fp FROM scan_seen WHERE site=? AND fp IN ({marks})", (site, *[p[0] for p in pairs]))}
+    return sum(1 for p in pairs if p[0] not in known)
+
+
+def scan_seen_add(conn: sqlite3.Connection, site: str, items: list) -> None:
+    pairs = [(_fp(site, t, u), t, u) for t, u in items]
+    today = datetime.now().strftime("%Y-%m-%d")
+    conn.executemany(
+        "INSERT OR REPLACE INTO scan_seen (site, fp, day) VALUES (?,?,?)",
+        [(site, p[0], today) for p in pairs])   # 列序:site=站名, fp=指纹(此前颠倒致增量停止失效)
+    conn.commit()
+
+
+def scan_seen_prune(conn: sqlite3.Connection, keep_days: int = 8) -> None:
+    conn.execute("DELETE FROM scan_seen WHERE day < date('now', ?)", (f'-{keep_days} days',))
+    conn.commit()
+
+
 # ---------- kv ----------
 
 def kv_get(conn: sqlite3.Connection, key: str) -> str | None:

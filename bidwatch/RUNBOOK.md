@@ -1,0 +1,58 @@
+# RUNBOOK — bidwatch 运维手册(OPS-08)
+
+> 2026-12-11 · 配套 docs/design/架构设计.md §11/§14;所有命令在 `C:\work\ebid\bidwatch\` 下执行。
+
+## 1. 日常三条命令
+
+| 场景 | 命令 |
+|---|---|
+| 手动加跑一轮(全站) | `python -m bidwatch run` |
+| 单站补查 | `python -m bidwatch run --site chnenergy` |
+| 查历史公告 | `python -m bidwatch history --kw AVC --days 7` |
+| 导出 CSV | `python -m bidwatch history --days 30 --export runtime\export.csv` |
+| 词库预演(改词前) | `python -m bidwatch vocab` |
+| 自检 | `python -m bidwatch doctor` |
+
+日常巡检由任务计划自动执行(ebid-round-0830 / ebid-round-1430),看门狗每小时值守(ebid-watchdog)。
+
+## 2. 上线/变更流程
+
+```powershell
+# 首次部署或升级代码后
+python -m bidwatch doctor                 # 必须 0 FAIL
+python -m bidwatch install-tasks --apply  # 注册 3 个计划任务(--remove 卸载)
+# 邮件凭据(一次性,DPAPI 加密存 runtime/secrets.json):
+python -m bidwatch auth set smtp_primary   # QQ 授权码(若用 SMTP 终态)
+# 当前生效通道为 agently 过渡通道(auth login 已授权);
+# token 过期表现为 mail 阶段 auth 报错 → 重新 agently-cli auth login(链接发用户点击)
+```
+
+改词库/改站点开关:直接编辑 `config.yaml`,下一轮生效(FR-23);改词前建议 `vocab` 预演。
+
+## 3. 状态判读
+
+- `mail_status`: sent(全渠道成功)/ partial(部分成功,缺口自动补发)/ dual_fail(全失败:spool 落盘+toast+退出码 3)/ skipped(notify 关闭)。
+- 站点 status:`ok` 正常;`empty` 真空窗(0 条属正常,不计失败);`blocked` 反爬拦截(异常,需人工看站点);`error` 请求/解析错误;`partial` 部分失败可能漏采。
+- pending 积压:邮件通道恢复后下一轮自动补发;>24h 看门狗会 toast。
+
+## 4. 故障对照
+
+| 现象 | 处置 |
+|---|---|
+| 没收到日报/新标邮件 | 查 `mail_status`(runs 表或日志);agently 报 auth → 重新 `agently-cli auth login`;SMTP 报 auth → 授权码重生成+`auth set` |
+| 任务没跑 | `doctor` 看任务计划段;`Start-ScheduledTask ebid-round-0830` 手动点燃;确认机器唤醒(StartWhenAvailable 补跑) |
+| 某站连续 error/blocked | `history`/日志看该站;blocked=反爬升级,人工浏览器确认站点是否改版 |
+| pending 积压 toast | 修邮件通道;恢复后下一轮自动补发 |
+| 磁盘 toast | 清理 C 盘(<2GB 告警);备份在 `runtime/backup/` 可删旧的 |
+
+## 5. 备份与恢复
+
+- 每日首轮自动 `VACUUM INTO runtime/backup/bidwatch-YYYYMMDD.db`,保留 14 份。
+- 恢复:停轮次(锁自然释放)→ 用备份覆盖 `runtime/bidwatch.db` → `doctor` 验证。
+
+## 6. 已知限制(诚实清单)
+
+- cdt-ec 门户=逐词查询(10 词),无全量翻页;agently 令牌过期需重新 auth login;
+- 华电静态列表只含最新 ~10-30 条,补漏深翻不可用(SITE-12/SITE-14 等 SITE 项见 docs/requirements/03);
+- FR-42 增量停止为页级粒度(整页已见即停),日期倒序站点语义安全;
+- 灰度观察期:2026-12-11 起 3 天(至 12-14),期间已实测两轮全 ok + 邮件送达。

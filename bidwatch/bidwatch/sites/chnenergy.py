@@ -46,6 +46,8 @@ class ChnenergyAdapter(SiteAdapter):
         self.session = http.new_session()
 
     async def scrape_list(self, ctx, window) -> AsyncIterator[NoticeItem]:
+        scan_new = (ctx or {}).get("scan_new")
+        scan_add = (ctx or {}).get("scan_add")
         for notice_type, code in CATEGORIES.items():
             pages = window.max_pages  # 无时间查询:常规 3 页,补漏日加深到 10 页
             for page_no in range(1, pages + 1):
@@ -59,16 +61,26 @@ class ChnenergyAdapter(SiteAdapter):
                     log.warning("%s 列表页请求失败(%s): %s", notice_type, page_url, e)
                     break
                 rows = parse_rows(resp.text)
-                count = 0
+                # FR-42 增量停止:整页均已扫描见过 → 停止翻页(站点按日期倒序,语义安全)。
+                # 本页条目仍照常产出(引擎去重吸收),扫描量如实上报。
+                pairs = [(t, _BASE + h) for t, _, _, h in rows]
+                if scan_new and rows:
+                    new = scan_new(pairs)
+                    if scan_add:
+                        scan_add(pairs)
                 for title, nid, pub, href in rows:
-                    # FR-12:跨度过滤在引擎统一做,这里只产出
                     yield NoticeItem(
                         site=self.meta.name, notice_type=notice_type,
                         native_id=nid, title=title,
                         url=_BASE + href, pub_date=pub,
                     )
-                    count += 1
-                log.info("%s 第 %d 页: %d 条(%s)", notice_type, page_no, count, page_url)
+                stop_incremental = bool(scan_new and rows and new == 0)
+                count = len(rows)
+                log.info("%s 第 %d 页: %d 条(增量新增 %s)", notice_type, page_no, count,
+                         new if scan_new else "未启用")
+                if stop_incremental:
+                    log.info("%s 增量停止: 第 %d 页整页已见", notice_type, page_no)
+                    break
                 if count == 0:
                     break  # 该类翻完
 
