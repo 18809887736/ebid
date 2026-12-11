@@ -59,8 +59,14 @@ def run_doctor(ego_smoke: bool = False) -> int:
             exists = Path(exe).exists()
         else:
             exists = bool(_sh.which(exe))
+        smtp_ready = any(
+            secrets.load_password(n) is not None
+            for n in ("smtp_primary", "smtp_secondary")
+            if getattr(cfg, n, None) is not None
+        ) if cfg is not None else False
+        role = "备援(SMTP 已就位)" if smtp_ready else "当前发信通道(SMTP 凭据未配置)"
         checks.append(("PASS" if exists else "FAIL", "agently 过渡通道",
-                       f"已启用(当前发信通道),可执行 {exe}" if exists else f"找不到可执行 {exe}"))
+                       f"已启用({role}),可执行 {exe}" if exists else f"找不到可执行 {exe}"))
         if not (notify_cfg.get("agently_receiver") or "").strip():
             checks.append(("FAIL", "agently 收件人", "notify.agently_receiver 为空"))
 

@@ -62,7 +62,7 @@ notify:
   agently_receiver: "1783602@qq.com"
   agently_exe: "C:\\Users\\17836\\AppData\\Local\\Volta\\bin\\agently-cli.CMD"
   # 单通道(QQ):2026-12-11 用户改定只用 QQ 邮箱,163 撤下(D-22);FR-30 多渠道代码语义保留
-  smtp_primary:   { provider: "qq",  host: "smtp.qq.com",   port: 465, ssl: true, sender: "", receiver: "" }
+  smtp_primary:   { provider: "qq",  host: "smtp.qq.com",   port: 465, ssl: true, sender: "1783602@qq.com", receiver: "1783602@qq.com" }
 
 nodes:
   ego:
