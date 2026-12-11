@@ -62,7 +62,8 @@ class NeepAdapter(SiteAdapter):
     meta = SiteMeta(name="neep", display_name="国家能源e购",
                     base_url=_BASE, node="http",
                     notice_types=["非招标公告"],
-                    timeout_s=600)   # 逐词查询:核心词数 × 2 类目,每次请求间隔 2–5 秒
+                    timeout_s=600,   # 逐词查询:核心词数 × 2 类目,每次请求间隔 2–5 秒
+                    extra_hosts=("gd-prod.oss-cn-beijing.aliyuncs.com",))   # 详情页放在对象存储上(NFR-17)
 
     def __init__(self, config: dict | None = None):
         self.session = http.new_session()
@@ -128,7 +129,9 @@ class NeepAdapter(SiteAdapter):
 
     async def scrape_detail(self, ctx, url: str) -> str | None:
         """公开静态详情页 → 去标签文本;失败返回 None(不进负缓存,RR-06)。"""
-        if not url.startswith("http"):
+        from .safety import url_allowed
+        if not url_allowed(url, self.meta.base_url, self.meta.extra_hosts):
+            log.warning("详情链接不在站点白名单内,不请求: %.80s", url)   # NFR-17:接口返回的地址不可信
             return None
         try:
             resp = http.http_get(self.session, url)

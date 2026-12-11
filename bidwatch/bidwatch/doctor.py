@@ -32,6 +32,15 @@ def run_doctor(ego_smoke: bool = False) -> int:
     except ImportError:
         checks.append(("FAIL", "Playwright", "未安装(pip install playwright)"))
 
+    # 依赖版本与 pyproject 的固定值核对(NFR-14):实际装的版本与固定值不一致时,环境已漂移
+    try:
+        checks.append(_dependency_check())
+    except Exception as e:
+        checks.append(("FAIL", "依赖版本", f"检查异常: {e}"))
+
+    # 时钟(OPS-05):计划任务靠本机时钟,偏差过大会让轮次整体偏移而无人察觉
+    checks.append(_clock_check())
+
     cfg = None
     try:
         cfg = load_config(paths.CONFIG_PATH)
@@ -184,3 +193,56 @@ def run_doctor(ego_smoke: bool = False) -> int:
         print(f"  [{s}] {name}: {detail}")
     print(f"结论: {n_fail} FAIL / {n_warn} WARN / {len(checks) - n_fail - n_warn} PASS")
     return exitcodes.OK if n_fail == 0 else exitcodes.ALERT
+
+
+def _dependency_check() -> tuple[str, str, str]:
+    """读取 pyproject 里固定为 `==` 的依赖,与实际安装版本逐一核对。"""
+    import importlib.metadata as metadata
+    import tomllib
+
+    with open(paths.PACKAGE_ROOT / "pyproject.toml", "rb") as f:
+        pyproject = tomllib.load(f)
+    wanted: dict[str, str] = {}
+    for req in pyproject["project"].get("dependencies", []):
+        if "==" in req:
+            name, _, version = req.partition("==")
+            wanted[name.strip()] = version.strip()
+    mismatches, seen = [], []
+    for name, version in wanted.items():
+        try:
+            installed = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            mismatches.append(f"{name} 未安装(应 {version})")
+            continue
+        seen.append(f"{name} {installed}")
+        if installed != version:
+            mismatches.append(f"{name} 实际 {installed},固定值 {version}")
+    if mismatches:
+        return "FAIL", "依赖版本", "与 pyproject 的固定值不一致: " + "; ".join(mismatches)
+    return "PASS", "依赖版本", "与固定值一致: " + ", ".join(seen)
+
+
+_CLOCK_SOURCES = ("https://www.baidu.com", "https://www.qq.com")
+_CLOCK_TOLERANCE_S = 120
+
+
+def _clock_check() -> tuple[str, str, str]:
+    """用网站响应头里的时间校准本机时钟;校不了只提示,不判失败。"""
+    from datetime import datetime, timezone
+    from email.utils import parsedate_to_datetime
+
+    import requests
+
+    for url in _CLOCK_SOURCES:
+        try:
+            with requests.get(url, timeout=6, stream=True,
+                              headers={"User-Agent": "bidwatch-doctor/1.0"}) as resp:
+                remote = parsedate_to_datetime(resp.headers["Date"])
+        except Exception:
+            continue
+        skew = abs((datetime.now(timezone.utc) - remote).total_seconds())
+        if skew <= _CLOCK_TOLERANCE_S:
+            return "PASS", "时钟", f"与网络时间相差 {skew:.0f} 秒"
+        return ("FAIL", "时钟", f"本机时间与网络时间相差 {skew / 60:.0f} 分钟,计划任务会跟着偏移;"
+                               "请校准系统时间")
+    return "WARN", "时钟", "无法校时(网络不可达或对方没有返回时间)"

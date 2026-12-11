@@ -18,7 +18,7 @@ from .config import AppConfig, ConfigError, SiteConfig, load_config
 from .lock import RoundLock
 from .logsetup import setup_logging
 from .matcher import KeywordMatcher, MatchResult
-from .sites import registry
+from .sites import registry, safety
 from .sites.base import NoticeItem
 from .sites.http import new_session
 from .storage import backup, db, repo
@@ -408,6 +408,16 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
     span_cutoff = now_dt - timedelta(days=config.pub_date_span_days)
     seen_before = 0
     for item in items:
+        # 内容安全(NFR-16、NFR-17,红线):公告内容一律视为不可信数据——
+        # 标题去控制字符并限长;链接按站点白名单校验,不合格的回退为该站入口页;正文去控制字符并限长
+        item.title = safety.clean_text(item.title)
+        if not item.title:
+            continue
+        if not safety.url_allowed(item.url, meta.base_url, getattr(meta, "extra_hosts", ())):
+            log.warning("[%s] 链接不在站点白名单内,已回退为入口页: %.80s", sc.key, item.url)
+            item.url = meta.base_url
+        if item.content:
+            item.content = safety.clean_block(item.content, MAX_CONTENT_CHARS)
         # 噪音过滤
         if classify.is_notice_noise(item.title, item.url):
             out.skipped_noise += 1

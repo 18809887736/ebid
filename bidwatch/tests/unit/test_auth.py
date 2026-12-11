@@ -4,8 +4,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 import bidwatch.paths as paths
 from bidwatch import cli, secrets
+
+
+@pytest.fixture(autouse=True)
+def real_credential_store(monkeypatch):
+    """本文件验证的就是凭据读写:换回真实读取函数(仍只写临时目录)。"""
+    monkeypatch.setattr(secrets, "load_password", secrets.real_load_password)
 
 
 def test_parse_code_file_formats(tmp_path: Path):

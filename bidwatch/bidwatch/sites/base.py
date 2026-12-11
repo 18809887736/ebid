@@ -21,6 +21,8 @@ class SiteMeta:
     # 详情能读到什么:full=有正文;metadata=只有标题与元信息(正文在须登录的附件里,如国网);
     # none=没有详情通道(只靠站内搜索,如大唐门户)。决定「标题只含概括词」的公告在正文读不到时怎么处理(G-01)
     body_access: str = "full"
+    # 该站公告链接可能出现的其他主机(NFR-17 链接白名单);默认只放行入口主机
+    extra_hosts: tuple[str, ...] = ()
     supports_time_query: bool = False  # SITE-05:支持发布时间窗查询的站才按窗口取数
 
 

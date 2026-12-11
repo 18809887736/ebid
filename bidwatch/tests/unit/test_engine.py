@@ -359,3 +359,24 @@ def test_unreadable_body_site_admits_batch_titles_with_marker(env, monkeypatch):
     assert conn.execute("SELECT COUNT(*) FROM notices").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM negcache").fetchone()[0] == 1
     conn.close()
+
+def test_untrusted_content_is_sanitised_and_urls_whitelisted(env, monkeypatch):
+    """NFR-16/17(红线):标题里的控制字符被清掉;白名单外的链接与 javascript: 链接回退为入口页。"""
+
+    class DirtyAdapter(FakeAdapter):
+        async def scrape_list(self, ctx, window):   # type: ignore[override]
+            yield NoticeItem(site="fake", notice_type="招标公告", native_id="d1",
+                             title="AVC\u200b 系统\x00招标公告", url="javascript:alert(1)", pub_date="2026-12-10")
+            yield NoticeItem(site="fake", notice_type="招标公告", native_id="d2",
+                             title="AGC 公告", url="https://evil.example/x", pub_date="2026-12-10")
+            yield NoticeItem(site="fake", notice_type="招标公告", native_id="d3",
+                             title="\u202eAVC\x01\x02", url="http://fake/d3", pub_date="2026-12-10")
+
+    monkeypatch.setitem(registry._REGISTRY, "fake", DirtyAdapter)
+    assert engine.run_round(config=env, trigger="manual") == 0
+    conn = sqlite3.connect(paths.DB_PATH)
+    rows = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT native_id, title, url FROM notices")}
+    conn.close()
+    assert rows["d1"] == ("AVC 系统招标公告", "http://fake")
+    assert rows["d2"] == ("AGC 公告", "http://fake")
+    assert rows["d3"] == ("AVC", "http://fake/d3")

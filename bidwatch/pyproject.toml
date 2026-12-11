@@ -7,15 +7,16 @@ name = "bidwatch"
 version = "0.1.0"
 description = "电力 AVC/AGC 招标公告监控(单机 Windows 本机版,见 docs/design/架构设计.md)"
 requires-python = ">=3.12"
+# 外部依赖固定到确切版本(NFR-14):升级步骤见 RUNBOOK「依赖升级」
 dependencies = [
-    "PyYAML>=6.0",
-    "requests>=2.31",
-    "PyMuPDF>=1.24",
+    "PyYAML==6.0.3",
+    "requests==2.34.2",
+    "PyMuPDF==2.0",
     "playwright==1.64.1",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest==9.1.1"]
 
 [tool.setuptools.packages.find]
 include = ["bidwatch*"]
