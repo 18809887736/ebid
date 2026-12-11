@@ -92,6 +92,8 @@ def _expected_slot_deadline(now: datetime) -> tuple[datetime, datetime] | None:
 def run_watchdog(now: datetime | None = None, notify_fn=None) -> int:
     now = now or datetime.now()
     paths.ensure_runtime_dirs()
+    from .logsetup import setup_logging
+    setup_logging()   # 计划任务直接运行 watchdog 命令时没有别的入口初始化日志:不调用就没有任何日志输出
     if notify_fn is None:
         from .notify.desktop import notify as notify_fn
     db_existed = paths.DB_PATH.exists()

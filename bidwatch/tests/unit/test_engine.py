@@ -318,3 +318,44 @@ def test_detail_failure_is_retried_next_round(env, monkeypatch):
     assert PenAdapter.detail_calls == 2
     assert conn.execute("SELECT COUNT(*) FROM notices").fetchone()[0] == 1
     conn.close()
+
+def test_unreadable_body_site_admits_batch_titles_with_marker(env, monkeypatch):
+    """G-01/FR-19:站点没有可读正文(国网:招标内容在须登录的附件里)时,标题只含概括词的公告照常入库并标注
+    「正文未获取」,不进负缓存;有可读正文的站点仍是「正文未命中 → 不通知」;keywords.notify_when_body_unreadable 可关。"""
+
+    class MetaOnlyAdapter(FakeAdapter):
+        meta = SiteMeta(name="fake", display_name="假站", base_url="http://fake", node="http",
+                        body_access="metadata")
+
+        async def scrape_list(self, ctx, window):   # type: ignore[override]
+            yield NoticeItem(site="fake", notice_type="招标公告", native_id="m1",
+                             title="某公司数字化项目新增第二次设备公开招标采购公告", url="http://fake/m1",
+                             pub_date="2026-12-10")
+
+        async def scrape_detail(self, ctx, url):    # type: ignore[override]
+            return "首页 > 招标采购 > 某公司数字化项目新增第二次设备公开招标采购公告 采购项目状态 正在招标"
+
+    monkeypatch.setitem(registry._REGISTRY, "fake", MetaOnlyAdapter)
+    engine.run_round(config=env, trigger="manual")            # 基线
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.execute("DELETE FROM notices")
+    conn.commit()
+    conn.close()
+
+    engine.run_round(config=env, trigger="manual")            # 默认放行并标注
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT matched_by FROM notices").fetchone()
+    assert row is not None and row[0] == "二次设备|正文未获取"
+    assert conn.execute("SELECT COUNT(*) FROM negcache").fetchone()[0] == 0
+    conn.execute("DELETE FROM notices")
+    conn.execute("DELETE FROM negcache")
+    conn.commit()
+    conn.close()
+
+    off = dataclasses_replace(env, notify_when_body_unreadable=False)
+    engine.run_round(config=off, trigger="manual")            # 关掉开关:不通知,进负缓存
+    conn = sqlite3.connect(paths.DB_PATH)
+    assert conn.execute("SELECT COUNT(*) FROM notices").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM negcache").fetchone()[0] == 1
+    conn.close()

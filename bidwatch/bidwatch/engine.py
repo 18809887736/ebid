@@ -17,7 +17,7 @@ from . import baseline, classify, exitcodes, paths, windows
 from .config import AppConfig, ConfigError, SiteConfig, load_config
 from .lock import RoundLock
 from .logsetup import setup_logging
-from .matcher import KeywordMatcher
+from .matcher import KeywordMatcher, MatchResult
 from .sites import registry
 from .sites.base import NoticeItem
 from .sites.http import new_session
@@ -431,16 +431,27 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
         result = matcher.classify_title(item.title)
         if item.search_hit and not result.matched and not result.excluded_by:
             # FR-20:站内搜索来源放行(标题可能被截断);FR-17 优先——排除词命中仍然丢弃
-            from .matcher import MatchResult
             result = MatchResult(matched=True, matched_by="搜索命中")
         if result.excluded_by:
             continue   # 排除词:丢弃(RR-06 原因已在 matched_by 语义外,计数可加)
         if result.need_penetration:
+            trigger_word = result.penetrate_trigger
+            # 站点没有可读正文时(国网),「正文里没有核心词」其实只是「标题与元信息里没有」——
+            # 按宁重勿漏放行并标注,不进负缓存(G-01);可以用 keywords.notify_when_body_unreadable 关掉
+            admit_unreadable = (getattr(meta, "body_access", "full") == "metadata"
+                                and config.notify_when_body_unreadable)
+
+            def unreadable_admission() -> MatchResult:
+                log.info("[正文未获取] %s:站点没有可读正文,按「宁重勿漏」放行", item.title[:40])
+                return MatchResult(matched=True, matched_by=f"{trigger_word}|正文未获取")
+
             if item.content:
                 # 适配器已富化正文(华电/国网详情富化):直接判定,无重复抓取成本
                 result = matcher.match_with_content(item.title, item.content)
                 if not result.matched:
-                    continue
+                    if not admit_unreadable:
+                        continue
+                    result = unreadable_admission()
             else:
                 # 批次穿透(FR-19);负缓存只记「成功取回且未命中」(FR-21/RR-06)
                 if item.native_id and repo.negcache_has(conn, item.site, item.native_id):
@@ -456,10 +467,13 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
                     continue
                 result = matcher.match_with_content(item.title, detail)
                 if not result.matched:
-                    if item.native_id:
-                        repo.negcache_add(conn, item.site, item.native_id, "正文已取未命中")
-                    out.skipped_negcache += 1
-                    continue
+                    if admit_unreadable:
+                        result = unreadable_admission()
+                    else:
+                        if item.native_id:
+                            repo.negcache_add(conn, item.site, item.native_id, "正文已取未命中")
+                        out.skipped_negcache += 1
+                        continue
                 item.content = detail[:MAX_CONTENT_CHARS]
         if not result.matched:
             continue

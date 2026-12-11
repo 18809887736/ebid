@@ -18,6 +18,9 @@ class SiteMeta:
     rate_limit: float = 2.0         # 秒,请求间随机 ±1s(01 §3:2–5 秒,http.py 全局节流)
     timeout_s: int = 240            # FR-14
     requires_login: bool = False    # 一期全 False;登录站过 D-08 决策门才做
+    # 详情能读到什么:full=有正文;metadata=只有标题与元信息(正文在须登录的附件里,如国网);
+    # none=没有详情通道(只靠站内搜索,如大唐门户)。决定「标题只含概括词」的公告在正文读不到时怎么处理(G-01)
+    body_access: str = "full"
     supports_time_query: bool = False  # SITE-05:支持发布时间窗查询的站才按窗口取数
 
 

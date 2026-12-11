@@ -44,6 +44,8 @@ class AppConfig:
     include: list[str] = field(default_factory=list)
     batch_penetrate: list[str] = field(default_factory=list)
     exclude: list[str] = field(default_factory=list)
+    # 站点没有可读正文时(国网),标题只含概括词的公告是否照常通知并标注「正文未获取」(G-01 宁重勿漏)
+    notify_when_body_unreadable: bool = True
     sites: dict[str, SiteConfig] = field(default_factory=dict)
     notify_enabled: bool = False
     smtp_primary: SmtpConfig | None = None
@@ -117,6 +119,7 @@ def load_config(path: Path) -> AppConfig:
         include=include,
         batch_penetrate=[w for w in (kw.get("batch_penetrate") or []) if str(w).strip()],
         exclude=[w for w in (kw.get("exclude") or []) if str(w).strip()],
+        notify_when_body_unreadable=bool(kw.get("notify_when_body_unreadable", True)),
         sites=sites,
         notify_enabled=bool(notify.get("enabled", False)),
         smtp_primary=_smtp("smtp_primary"),
