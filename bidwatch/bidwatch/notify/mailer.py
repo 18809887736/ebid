@@ -6,9 +6,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import smtplib
 import ssl
+import subprocess
 from email.header import Header
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -51,6 +53,33 @@ def smtp_send(cfg: SmtpConfig, password: str, receiver: str, subject: str,
         return False
 
 
+def agently_send(receiver: str, subject: str, html_part: str) -> bool:
+    """过渡通道(D-20 前):agently-cli 发信(v1 实测送达的同一命令形态)。
+
+    CLI 要求 body-file 相对路径;引擎 cwd=bidwatch 根,正文写到 runtime/mail_body.html。
+    返回 False 时(含两阶段确认要求)由调用方按 FR-29/31 保留待发重试。
+    """
+    body_file = paths.RUNTIME_DIR / "mail_body.html"
+    body_file.parent.mkdir(parents=True, exist_ok=True)
+    body_file.write_text(html_part, encoding="utf-8")
+    try:
+        proc = subprocess.run(
+            ["agently-cli", "message", "+send", "--to", receiver, "--subject", subject,
+             "--body-file", "runtime/mail_body.html", "--body-format", "html"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=90, cwd=str(paths.PACKAGE_ROOT),
+        )
+        data = json.loads(proc.stdout or "{}").get("data") or {}
+        ok = bool(data.get("ok") or data.get("queued"))
+        if not ok:
+            err = (data.get("error") or {})
+            log.error("agently 发送失败: %s", err.get("message") or proc.stdout[:200])
+        return ok
+    except Exception as e:
+        log.error("agently 发送异常: %s", e)
+        return False
+
+
 class Mailer:
     def __init__(self, config: AppConfig, conn, sender_func=None):
         self.config = config
@@ -74,6 +103,9 @@ class Mailer:
                 cfg2 = SmtpConfig(provider=cfg.provider, host=cfg.host, port=cfg.port,
                                   ssl=cfg.ssl, sender=user, receiver=cfg.receiver or user)
             out.append((name, cfg2, password))
+        # 过渡通道(D-20 前):SMTP 凭据缺席且配置启用时,用 agently(v1 实测送达的账号体系)
+        if not out and (self.config.raw.get("notify") or {}).get("agently_interim"):
+            out.append(("agently", None, None))
         return out
 
     def send_pending(self, extra_html: str = "", extra_text: str = "",
@@ -97,6 +129,22 @@ class Mailer:
 
         results: dict[str, bool] = {}
         for name, cfg, password in channels:
+            if name == "agently":
+                receiver = (self.config.raw.get("notify") or {}).get("agently_receiver", "")
+                if not receiver:
+                    log.error("agently 过渡通道未配置收件人(notify.agently_receiver)")
+                    results[name] = False
+                    continue
+                ok = False
+                try:
+                    ok = bool(agently_send(receiver, subject, html_part))
+                except Exception as e:
+                    log.error("agently 发送异常: %s", e)
+                repo.record_delivery(self.conn, [r["dedup_key"] for r in pending],
+                                     name, receiver, success=ok)
+                results[name] = ok
+                log.info("渠道 agently: %s(%d 条)", "成功" if ok else "失败", len(pending))
+                continue
             keys_all = [r["dedup_key"] for r in pending]
             todo = [r for r in pending if r["dedup_key"] not in repo.delivered_keys(
                 self.conn, name, cfg.receiver)]

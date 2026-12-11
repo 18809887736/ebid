@@ -17,7 +17,9 @@ def test_load_real_repo_config():
     assert cfg.pub_date_span_days == 30
     # 上线态(D-18 灰度配置):一期 5 站启用,sgcc_etp/二期站停用
     assert {s.key for s in cfg.enabled_sites()} == {"chnenergy", "cweme", "chdtp", "sgcc", "cdt_portal"}
-    assert cfg.notify_enabled is True   # 灰度完成,通知已开(2026-12-11 上线)
+    # notify 暂关:无人值守发信只有 SMTP 授权码一条路(agently 两阶段确认已被实测否决),
+    # 用户生成授权码 auth set 后置 true(D-20)
+    assert cfg.notify_enabled is False
     assert set(cfg.sites) >= {"chnenergy", "cweme", "chdtp", "sgcc", "sgcc_etp", "cdt_portal"}
     assert cfg.sites["cdt_portal"].node == "ego"
     assert find_credential_violations(cfg.raw) == []   # 红线:配置无凭据
