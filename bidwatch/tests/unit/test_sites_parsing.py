@@ -68,3 +68,38 @@ def test_sgcc_dedup_and_requires_fields():
     dup = {"data": {"noteList": [{"id": "9", "title": "t"}, {"id": "9", "title": "t"}]}}
     assert len(extract_rows([dup])) == 1
     assert extract_rows([{"data": {"noteList": [{"title": "no id"}]}}]) == []
+
+
+def test_cweme_uses_time_window_only_on_catchup(monkeypatch):
+    """U2:停摆补漏轮带 startDate/endDate;常规轮次不带(保持已验证的首页+增量停止路径)。"""
+    import asyncio
+    from datetime import datetime, timedelta
+
+    import bidwatch.sites.cweme as cw
+    from bidwatch.windows import Window
+
+    calls: list[dict] = []
+
+    class _Resp:
+        status_code = 200
+        text = '{"data": [], "count": 0}'
+
+    monkeypatch.setattr(cw.http, "http_get", lambda session, url, **kw: _Resp())
+    monkeypatch.setattr(cw.http, "http_post",
+                        lambda session, url, data=None, **kw: (calls.append(dict(data)), _Resp())[1])
+
+    async def collect(adapter, window):
+        return [it async for it in adapter.scrape_list(None, window)]
+
+    now = datetime(2026, 12, 11, 9, 0)
+    adapter = cw.CwemeAdapter()
+    catchup = Window(start=now - timedelta(days=3), end=now, max_pages=20, missed_days=3,
+                     deep_paging=False, is_catchup=True)
+    asyncio.run(collect(adapter, catchup))
+    assert len(calls) == 3 and all(c["startDate"] == "2026-12-08 09:00:00" and c["endDate"] == "2026-12-11 09:00:00"
+                                   for c in calls)
+    calls.clear()
+    normal = Window(start=now - timedelta(hours=24), end=now, max_pages=5, missed_days=0,
+                    deep_paging=False, is_catchup=False)
+    asyncio.run(collect(adapter, normal))
+    assert calls and all(c["startDate"] == "" and c["endDate"] == "" for c in calls)

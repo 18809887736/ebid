@@ -41,7 +41,8 @@ class CwemeAdapter(SiteAdapter):
     meta = SiteMeta(name="cweme", display_name="大唐集团电商(犀维)",
                     base_url=_BASE, node="http",
                     notice_types=list(_CATEGORIES),
-                    supports_time_query=False)   # U2:startDate/endDate 实测后翻 true
+                    supports_time_query=True)   # U2 已实测(2026-12-11):startDate/endDate 按发布时间过滤,
+                                             # 响应 count 为窗内总数;仅日期或带时分秒均可
 
     def __init__(self, config: dict | None = None):
         self.session = http.new_session()
@@ -60,13 +61,20 @@ class CwemeAdapter(SiteAdapter):
             except Exception as e:
                 log.warning("列表页打开失败: %s", e)
                 return
+        # U2:停摆补漏轮(is_catchup,含 --from 手动窗口)按时间窗精确取数;
+        # 常规轮次不带时间窗,靠「首页 + FR-42 增量停止」(已实站验证的路径不改动)
+        use_window = bool(getattr(window, "is_catchup", False))
+        start_date = window.start.strftime("%Y-%m-%d %H:%M:%S") if use_window else ""
+        end_date = window.end.strftime("%Y-%m-%d %H:%M:%S") if use_window else ""
+        if use_window:
+            log.info("时间窗取数 %s ~ %s(页上限 %d)", start_date, end_date, window.max_pages)
         for notice_type, messagetype in _CATEGORIES.items():
             for page_no in range(1, window.max_pages + 1):
                 try:
                     resp = http.http_post(
                         self.session, _API_URL,
                         data={"page": str(page_no), "limit": str(_LIMIT), "messagetype": messagetype,
-                              "message_title": "", "startDate": "", "endDate": "",
+                              "message_title": "", "startDate": start_date, "endDate": end_date,
                               "bid_tenderer": "", "message_no": "", "pro_bidding_mothod": ""},
                     )
                     if resp.status_code != 200:
