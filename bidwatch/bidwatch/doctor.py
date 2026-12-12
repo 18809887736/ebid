@@ -14,8 +14,15 @@ DISK_MIN_GB = 2.0
 
 
 def run_doctor(ego_smoke: bool = False) -> int:
+    """跑全部自检并打印;返回退出码(0 全过,2 有 FAIL)。检查清单本身用 collect_checks() 取。"""
     checks = collect_checks(ego_smoke=ego_smoke)
-    return checks
+    n_fail = sum(1 for s, _, _ in checks if s == "FAIL")
+    n_warn = sum(1 for s, _, _ in checks if s == "WARN")
+    print(f"bidwatch doctor v{__version__}")
+    for s, name, detail in checks:
+        print(f"  [{s}] {name}: {detail}")
+    print(f"结论: {n_fail} FAIL / {n_warn} WARN / {len(checks) - n_fail - n_warn} PASS")
+    return exitcodes.OK if n_fail == 0 else exitcodes.ALERT
 
 
 def collect_checks(ego_smoke: bool = False) -> list[tuple[str, str, str]]:
@@ -195,13 +202,7 @@ def collect_checks(ego_smoke: bool = False) -> list[tuple[str, str, str]]:
         except Exception as e:
             checks.append(("FAIL", "ego 冒烟(U1)", str(e)))
 
-    n_fail = sum(1 for s, _, _ in checks if s == "FAIL")
-    n_warn = sum(1 for s, _, _ in checks if s == "WARN")
-    print(f"bidwatch doctor v{__version__}")
-    for s, name, detail in checks:
-        print(f"  [{s}] {name}: {detail}")
-    print(f"结论: {n_fail} FAIL / {n_warn} WARN / {len(checks) - n_fail - n_warn} PASS")
-    return exitcodes.OK if n_fail == 0 else exitcodes.ALERT
+    return checks
 
 
 def _dependency_check() -> tuple[str, str, str]:

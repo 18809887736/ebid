@@ -119,6 +119,7 @@ class CwemeAdapter(SiteAdapter):
         scan_add = (ctx or {}).get("scan_add")
         if not self._warm():
             log.warning("犀维会话未建立,本轮跳过")
+            StopNote(ctx, "会话").set("请求失败(列表页打不开,会话未建立)").finish(False, 0)
             return
         use_window = bool(getattr(window, "is_catchup", False))
         start_date = window.start.strftime("%Y-%m-%d %H:%M:%S") if use_window else ""
@@ -168,6 +169,7 @@ class CwemeAdapter(SiteAdapter):
                         deadline=norm_time(it.get("deadline")),   # DATA-25 一级字段
                         purchaser=(it.get("bid_tenderer") or "").strip() or None,
                         project_no=(str(it.get("message_no") or "").strip()) or None,
+                        channel="时间窗接口" if use_window else "列表接口",
                     )
                 if stop_incremental:
                     log.info("%s 增量停止: 第 %d 页整页已见", notice_type, page_no)

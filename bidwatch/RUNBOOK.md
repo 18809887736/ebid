@@ -1,45 +1,54 @@
 # RUNBOOK — bidwatch 运维手册(OPS-08)
 
 > **在这台机器的命令行里不要直接敲 `python`**:PATH 里微软商店的占位程序(`WindowsApps\python.exe`)排在 miniconda 之前,
-> 直接敲 `python -m bidwatch …` 什么也不会执行,看起来像成功了却没有效果(此前 `auth set` 两次没生效就是这个原因)。
+> 直接敲 `python -m bidwatch …` 什么也不会执行,看起来像成功了却没有效果(此前 `auth set` 两次没有生效,很可能是这个原因)。
 > 本手册的命令一律写成 `bw <子命令>`,即 `bidwatch\bw.bat`(在 `bidwatch` 目录下执行);它会用 bidwatch 实际所在的解释器。
 > 双击也可以:`status.bat` 看运行状态,`run-round.bat` 手动加跑一轮。
 
+> 2026-12-12 · 配套 docs/design/架构设计.md §11/§14 与 docs/design/实现对照.md;所有命令在 `C:\work\ebid\bidwatch\` 下执行。
 
-> 2026-12-11 · 配套 docs/design/架构设计.md §11/§14;所有命令在 `C:\work\ebid\bidwatch\` 下执行。
-
-## 1. 日常三条命令
+## 1. 日常命令
 
 | 场景 | 命令 |
 |---|---|
 | 手动加跑一轮(全站) | `bw run` |
 | 单站补查 | `bw run --site chnenergy` |
 | 查历史公告 | `bw history --kw AVC --days 7` |
+| 看灰度站的命中 | `bw history --status gray` |
 | 导出 CSV | `bw history --days 30 --export runtime\export.csv` |
 | 词库预演(改词前) | `bw vocab` |
-| 看运行状态 | `bw status`(最近几轮、各站、待发、看门狗、计划任务的下次运行时间) |
+| 看运行状态 | `bw status`(最近几轮、各站与停止原因、待发、看门狗、计划任务的下次运行时间) |
+| 看最近的日志 | `bw log --lines 80` |
 | 自检 | `bw doctor` |
+| 暂时停掉监控 | `bw stop`(禁用全部计划任务,巡检和看门狗都停;这是有意停机) |
+| 恢复监控 | `bw start`(`bw restart` 是先停再启) |
 
 日常巡检由任务计划自动执行(ebid-round-0830 / ebid-round-1430),看门狗每小时第 7 分运行一次(ebid-watchdog,由 24 个每日触发器组成)。看门狗每次运行写一条心跳;巡检轮次、日报和 `doctor` 都会核对它,超过 3 小时没有心跳就提醒——看门狗自己停了也能被发现。
 
 ## 2. 上线/变更流程
 
+首次部署用一条命令带着走,三步都过才算可以开启通知:
+
 ```powershell
-# 首次部署或升级代码后
-bw doctor                 # 必须 0 FAIL
-bw install-tasks --apply  # 注册 3 个计划任务(--remove 卸载)
-# 邮件凭据(一次性,DPAPI 加密存 runtime/secrets.json):
-bw auth set smtp_primary   # 交互输入(输入时不回显)
-bw auth set smtp_primary --code-file runtime\qq_code.txt
-#   文件通道(推荐):文件里一行账号、一行授权码,读取并校验成功后自动删除该明文文件;
-#   不经终端输入——隐藏式输入在部分终端里读不到内容。
-# 当前:SMTP(QQ)是主通道;agently 是备援(auth login 已授权);
-# 备援报 auth 错误(令牌过期)→ 重新 agently-cli auth login(链接发用户点击)
+bw setup            # 第 1 步自检 → 第 2 步凭据加一封真实测试邮件 → 第 3 步跑一轮验证;任何一步失败都会停下并说明下一步
+bw setup --no-mail  # 演练模式:第 2 步只检查凭据是否已存,不真实发信(改完代码后拿它当完整回归也行)
 ```
 
-改词库/改站点开关:直接编辑 `config.yaml`,下一轮生效(FR-23);改词前建议 `vocab` 预演。
+需要手动做的几件事:
 
-邮件相关配置:发件人显示名 `notify.sender_name`(缺省「bidwatch 监控」);发信通道顺序为 SMTP 主通道(凭据在 DPAPI 库)→ agently 备援(`agently_interim`)。
+```powershell
+bw install-tasks --apply  # 注册 3 个计划任务,并当场复核(--remove 卸载)
+bw auth set smtp_primary --code-file runtime\qq_code.txt
+#   文件里一行账号、一行 SMTP 授权码;读取并校验成功后自动删除这个明文文件(推荐,不经终端输入)
+bw auth status            # 看凭据是否已存
+bw mail-test              # 两个已配置渠道各发一封真实测试邮件
+```
+
+当前的邮件通道:SMTP(QQ)是主通道;agently 是备援(已 OAuth 授权)。备援报 auth 错误(令牌过期)时重新 `agently-cli auth login`,把授权链接发给用户点击。
+发件人显示名由 `notify.sender_name` 配置(现为「bidwatch 监控」)。
+
+改词库/改站点开关:直接编辑 `config.yaml`,下一轮生效(FR-23);改词前建议 `bw vocab` 预演。
+升级代码后:`bw doctor`、`bw selftest --site <站> --live`、再跑一轮 `bw run`(Playwright 升级见第 5 节)。
 
 ## 3. 状态判读
 

@@ -20,7 +20,7 @@ import time
 from typing import AsyncIterator
 
 from ..nodes.local import LocalBrowser
-from .base import NoticeItem, SiteAdapter, SiteMeta
+from .base import NoticeItem, SiteAdapter, SiteMeta, StopNote
 from .normalize import norm_date
 from .registry import register
 
@@ -138,6 +138,8 @@ class ChdtpAdapter(SiteAdapter):
                 if elapsed >= 20:
                     log.warning("华电列表帧未在 20 秒内全部出现(已有 %d/%d),按现有帧继续",
                                 len(found), len(_LIST_FRAMES))
+                    StopNote(ctx, "列表帧").set(
+                        f"请求失败(列表帧未全部出现 {len(found)}/{len(_LIST_FRAMES)})").finish(False, 0)
                     break
 
             # 配方 1(同源帧采集):浏览器自载的静态列表帧必然通过瑞数;收 frame 的 contentDocument HTML
@@ -177,7 +179,7 @@ class ChdtpAdapter(SiteAdapter):
                         site=self.meta.name, notice_type=notice_type,
                         native_id=path,                    # /staticPage/ 路径即稳定 ID(SITE-G2)
                         title=title, url=f"{_BASE}/staticPage/{path}",
-                        pub_date=norm_date(pub),
+                        pub_date=norm_date(pub), channel="静态帧",
                     ))
 
             # 去重(两个非招标静态列表间可能重复)

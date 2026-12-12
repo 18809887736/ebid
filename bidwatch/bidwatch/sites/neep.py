@@ -74,6 +74,7 @@ class NeepAdapter(SiteAdapter):
     async def scrape_list(self, ctx, window) -> AsyncIterator[NoticeItem]:
         if not self.keywords:
             log.warning("逐词查询需要当前词库(引擎注入),本轮无关键词")
+            StopNote(ctx, "配置").set("请求失败(词库为空,无法逐词查询)").finish(False, 0)
             return
         scan_new = (ctx or {}).get("scan_new")
         scan_add = (ctx or {}).get("scan_add")
@@ -83,6 +84,7 @@ class NeepAdapter(SiteAdapter):
                 self._warmed = resp.status_code == 200
             except Exception as e:
                 log.warning("首页打开失败: %s", e)
+                StopNote(ctx, "首页").set(f"请求失败(首页打不开: {str(e)[:60]})").finish(False, 0)
                 return
         yielded: set[str] = set()
         for notice_type, cats in _CATEGORIES.items():
@@ -127,6 +129,7 @@ class NeepAdapter(SiteAdapter):
                                 # 只有标题被列表截断时才标记 search_hit(FR-20),其余交给本地精确匹配
                                 search_hit=title_looks_truncated(title),
                                 project_no=nid,
+                                channel="站内搜索",
                             )
                         if stop_incremental or len(rows) < _PAGE_SIZE:
                             break

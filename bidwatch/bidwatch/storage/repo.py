@@ -34,15 +34,15 @@ def save_notice(conn: sqlite3.Connection, *, site: str, notice_type: str, native
                 title: str, url: str, pub_date: str | None = None, deadline: str | None = None,
                 purchaser: str | None = None, search_hit: bool = False,
                 matched_by: str | None = None, status: str = "pending", content: str | None = None,
-                project_no: str | None = None) -> str:
+                project_no: str | None = None, channel: str | None = None) -> str:
     key = make_dedup_key(site, notice_type, native_id, title, pub_date or "")
     conn.execute(
         """INSERT OR IGNORE INTO notices
            (dedup_key, site, notice_type, native_id, title, url, pub_date, deadline,
-            purchaser, search_hit, matched_by, status, content, project_no)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            purchaser, search_hit, matched_by, status, content, project_no, channel)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (key, site, notice_type, native_id, title, url, pub_date, deadline,
-         purchaser, int(search_hit), matched_by, status, content, project_no),
+         purchaser, int(search_hit), matched_by, status, content, project_no, channel),
     )
     conn.commit()
     return key

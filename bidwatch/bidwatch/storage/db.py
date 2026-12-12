@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS notices (
   deadline TEXT,
   purchaser TEXT,
   project_no TEXT,                  -- 项目/招标编号(DATA-02)
+  channel TEXT,                     -- 采集通道:列表页 / 接口列表 / 站内搜索 / 静态帧(DATA-02)
   search_hit INTEGER DEFAULT 0,
   matched_by TEXT,
   status TEXT NOT NULL DEFAULT 'pending',   -- pending | notified | baselined
@@ -116,6 +117,7 @@ def connect(db_path: Path) -> sqlite3.Connection:
 _MIGRATIONS = (
     "ALTER TABLE site_runs ADD COLUMN stop_reason TEXT",   # 翻页停止原因(FR-16、DATA-03)
     "ALTER TABLE notices ADD COLUMN project_no TEXT",      # 项目/招标编号(DATA-02)
+    "ALTER TABLE notices ADD COLUMN channel TEXT",         # 采集通道(DATA-02)
 )
 
 

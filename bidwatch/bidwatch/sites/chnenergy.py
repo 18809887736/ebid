@@ -79,7 +79,7 @@ class ChnenergyAdapter(SiteAdapter):
                     yield NoticeItem(
                         site=self.meta.name, notice_type=notice_type,
                         native_id=nid, title=title,
-                        url=_BASE + href, pub_date=pub,
+                        url=_BASE + href, pub_date=pub, channel="列表页",
                     )
                 count = len(rows)
                 log.info("%s 第 %d 页: %d 条(增量新增 %s)", notice_type, page_no, count,

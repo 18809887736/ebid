@@ -10,9 +10,19 @@ import re
 _MAGIC = b"%PDF"
 
 
+def _fitz():
+    """PyMuPDF 的导入入口:新版包名是 pymupdf(`import fitz` 已标记弃用),旧版只有 fitz。"""
+    try:
+        import pymupdf
+        return pymupdf
+    except ImportError:
+        import fitz
+        return fitz
+
+
 def pdf_lib_available() -> bool:
     try:
-        import fitz  # noqa: F401
+        _fitz()
         return True
     except ImportError:
         return False
@@ -40,7 +50,7 @@ def extract_pdf_text(data: bytes, max_pages: int = 8, max_chars: int = 20000) ->
     if not data or data[:4] != _MAGIC:
         return None
     try:
-        import fitz
+        fitz = _fitz()
     except ImportError:
         return None
     try:

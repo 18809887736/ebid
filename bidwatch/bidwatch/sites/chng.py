@@ -98,6 +98,7 @@ class ChngAdapter(SiteAdapter):
                     deadline=norm_time(detail_deadline(text)),
                     purchaser=(str(row.get("companyName") or "").strip()) or None,
                     project_no=(str(row.get("businessInfo") or row.get("tenderNo") or "").strip()) or None,
+                    channel="接口列表",
                     content=text,
                 ))
             log.info("招标公告 第 %d 页: %d 条", page_no, len(items))

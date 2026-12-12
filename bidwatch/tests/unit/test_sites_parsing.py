@@ -145,9 +145,9 @@ def test_cweme_uses_numeric_id_for_detail():
 
 
 def test_pdf_text_extraction_keeps_raw_and_compact():
-    import fitz
+    from bidwatch.sites.pdf_text import _fitz, extract_pdf_text
 
-    from bidwatch.sites.pdf_text import extract_pdf_text
+    fitz = _fitz()
     assert extract_pdf_text(b"not a pdf") is None and extract_pdf_text(b"") is None
     doc = fitz.open()
     page = doc.new_page()

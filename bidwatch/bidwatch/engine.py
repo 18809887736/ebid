@@ -531,6 +531,7 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
             purchaser=item.purchaser, search_hit=int(item.search_hit),
             matched_by=result.matched_by, status=status, content=item.content,
             project_no=safety.clean_text(item.project_no, 60) if item.project_no else None,
+            channel=safety.clean_text(item.channel, 30) if item.channel else None,
         )
         out.new += 1
 

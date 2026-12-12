@@ -60,29 +60,52 @@ async function cdtPortal() {
     slog(`打开 cdt-ec: ${CDT_URL}`);
     await page.goto(CDT_URL, { timeout: 60000 });
     await page.waitForLoadState("load", { timeout: 60000 }).catch(() => {});
-    await page.waitForTimeout(5000);   // 瑞数挑战完成后页面稳定(实测节奏)
+
+    // 页内查询:成功返回行数组;页面还在过防护或会话未建立时返回 null(不抛出)
+    async function query(kw, p) {
+      const body = `page=${p}&limit=10&messagetype=0&startDate=&endDate=` +
+        `&message_title=${encodeURIComponent(kw)}&purchase_unit=&purchase_unit_agent=` +
+        `&purchase_code=&purchase_type=&message_no=&pro_bidding_mothod=`;
+      try {
+        const res = await page.fetch(CDT_API, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
+                     "x-requested-with": "XMLHttpRequest" },
+          body,
+          timeout: 20000,
+        });
+        const parsed = JSON.parse(res.body || "{}");
+        return Array.isArray(parsed.data) ? parsed.data : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    // 确定性等待(FR-15):不再固定等 5 秒,而是拿第一个关键词每秒探一次,直到查询能正常返回为止,最多约 20 秒
+    let ready = false;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const rows = await query(keywords[0], 1);
+      if (rows !== null) {
+        ready = true;
+        if (attempt > 0) slog(`页内查询在第 ${attempt + 1} 次探测时就绪`);
+        break;
+      }
+      await page.waitForTimeout(1000);
+    }
+    if (!ready) {
+      fail("cdt-ec 页内查询 20 秒内未能正常返回(疑似未过防护)");
+      return;
+    }
 
     for (const kw of keywords) {
       for (let p = 1; p <= pages; p++) {
-        const body = `page=${p}&limit=10&messagetype=0&startDate=&endDate=` +
-          `&message_title=${encodeURIComponent(kw)}&purchase_unit=&purchase_unit_agent=` +
-          `&purchase_code=&purchase_type=&message_no=&pro_bidding_mothod=`;
-        try {
-          const res = await page.fetch(CDT_API, {
-            method: "POST",
-            headers: { "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
-                       "x-requested-with": "XMLHttpRequest" },
-            body,
-            timeout: 20000,
-          });
-          const rows = JSON.parse(res.body || "{}").data || [];
-          slog(`关键词=${kw} 第${p}页 返回 ${rows.length} 条`);
-          for (const row of rows) emit({ type: "row", page: p, kw, row });
-        } catch (e) {
-          slog(`关键词=${kw} 第${p}页 查询失败: ${e && e.message}`);
-          fail(`查询失败 ${kw}: ${e && e.message}`);
+        const rows = await query(kw, p);
+        if (rows === null) {
+          fail(`查询失败 ${kw}(第 ${p} 页)`);
           return;
         }
+        slog(`关键词=${kw} 第${p}页 返回 ${rows.length} 条`);
+        for (const row of rows) emit({ type: "row", page: p, kw, row });
         await page.waitForTimeout(2000);   // 礼貌间隔(01 §3)
       }
     }

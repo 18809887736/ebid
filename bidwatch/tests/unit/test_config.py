@@ -55,3 +55,17 @@ def test_exitcode_severity():
     assert exitcodes.worst(2, 3) == 3      # FR-40:并存取最严重(3>2>4)
     assert exitcodes.worst(0, 4) == 4
     assert exitcodes.worst(0) == 0
+
+
+def test_doctor_returns_exit_code_and_list(capsys):
+    """bw doctor 必须打印并返回退出码;collect_checks 只返回清单、不打印。"""
+    from bidwatch import doctor
+
+    checks = doctor.collect_checks()
+    assert isinstance(checks, list) and checks and all(len(c) == 3 for c in checks)
+    assert all(c[0] in ("PASS", "FAIL", "WARN") for c in checks)
+    assert capsys.readouterr().out == ""            # collect_checks 不打印
+    code = doctor.run_doctor()
+    assert code in (0, 2) and isinstance(code, int)
+    out = capsys.readouterr().out
+    assert "bidwatch doctor" in out and "结论:" in out

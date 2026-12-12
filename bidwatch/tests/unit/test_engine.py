@@ -525,3 +525,22 @@ def test_daily_report_is_sent_once_a_day(env, monkeypatch):
     monkeypatch.setattr(clock, "now", lambda: datetime(2026, 12, 12, 9, 0))
     engine.run_round(config=cfg, trigger="scheduled", slot="morning")
     assert subjects[-1] == " + 日报"
+
+
+def test_early_return_without_items_reports_failure(env, monkeypatch):
+    """回归(2026-12-12 实测):适配器「会话没建立就提前返回」不能被当成真空窗。"""
+    calls: list[str] = []
+
+    class NoSessionAdapter(FakeAdapter):
+        async def scrape_list(self, ctx, window):   # type: ignore[override]
+            ((ctx or {}).get("note_stop") or calls.append)("门户:请求失败(门户打不开: ConnectTimeout)")
+            if False:
+                yield
+
+    monkeypatch.setitem(registry._REGISTRY, "fake", NoSessionAdapter)
+    assert engine.run_round(config=env, trigger="scheduled", slot="morning") == 2
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT status, error, stop_reason FROM site_runs ORDER BY rowid DESC LIMIT 1").fetchone()
+    assert row["status"] == "error" and "门户打不开" in row["error"] and row["stop_reason"]
+    conn.close()

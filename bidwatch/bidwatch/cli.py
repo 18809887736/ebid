@@ -54,7 +54,13 @@ def main(argv: list[str] | None = None) -> int:
     p_v.add_argument("--days", type=int, default=7)
 
     sub.add_parser("status", help="运行状态一览:最近几轮、各站、待发、看门狗、计划任务(OPS-03)")
-    sub.add_parser("setup", help="上线引导(OPS-10):自检 → 凭据与真实测试邮件 → 验证轮,三步都过才算可以开启通知")
+    p_setup = sub.add_parser("setup", help="上线引导(OPS-10):自检 → 凭据与真实测试邮件 → 验证轮,三步都过才算可以开启通知")
+    p_setup.add_argument("--no-mail", action="store_true",
+                        help="演练模式:第 2 步只检查凭据是否已存,不真实发信")
+    for _name, _help in (("start", "启用计划任务,恢复自动巡检(OPS-01)"),
+                         ("stop", "禁用全部计划任务:有意停机,巡检与看门狗都停(OPS-01)"),
+                         ("restart", "禁用后再启用计划任务(OPS-01)")):
+        sub.add_parser(_name, help=_help)
     p_log = sub.add_parser("log", help="看最近的运行日志(默认 40 行)")
     p_log.add_argument("--lines", type=int, default=40)
     p_st = sub.add_parser("selftest", help="标定回归(SITE-G5;夹具默认,--live 真站)")
@@ -148,8 +154,22 @@ def main(argv: list[str] | None = None) -> int:
         from .history import preview_vocab
         return preview_vocab(days=args.days)
 
+    if args.cmd in ("start", "stop", "restart"):
+        from .schedule import set_tasks_enabled
+        if args.cmd == "restart":
+            set_tasks_enabled(False)
+        ok, results = set_tasks_enabled(args.cmd != "stop")
+        for passed, message in results:
+            print(f"  [{'PASS' if passed else 'FAIL'}] {message}")
+        if args.cmd == "stop":
+            print("监控已停止:计划任务全部禁用,不会再自动巡检(bw start 恢复)" if ok
+                  else "停止未完成,请看上面各项")
+        else:
+            print("监控已恢复:计划任务已启用" if ok else "恢复未完成,请看上面各项")
+        return exitcodes.OK if ok else exitcodes.ALERT
+
     if args.cmd == "setup":
-        return _setup()
+        return _setup(send_mail=not args.no_mail)
 
     if args.cmd == "log":
         return _print_log(args.lines)
@@ -173,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
     return exitcodes.ALERT
 
 
-def _setup() -> int:
+def _setup(send_mail: bool = True) -> int:
     """上线引导(OPS-10,设计稿 §14):第 1 步自检,第 2 步凭据加一封真实测试邮件,第 3 步跑一轮验证。
     三步都通过,才建议把 notify.enabled 打开并注册计划任务;任何一步失败都会停下并说明下一步怎么做。"""
     from .doctor import collect_checks
@@ -190,20 +210,24 @@ def _setup() -> int:
     for s, name, detail in hard:
         print(f"  [FAIL] {name}: {detail}")
     for s, name, detail in soft:
-        print(f"  [{s}] {name}: {detail}(注册计划任务后复查)")
+        later = "。注册计划任务后复查" if name in ("看门狗心跳", "任务计划") else ""
+        print(f"  [{s}] {name}: {detail}{later}")
     if hard:
         print("\n第 1 步未通过:先按上面的 FAIL 项修好,再重新运行 bw setup。")
         return exitcodes.ALERT
     print("  第 1 步通过。\n")
 
     print("第 2 步 / 3:邮件通道(凭据 + 一封真实测试邮件)")
-    mail_rc = _mail_test()
+    mail_rc = _mail_test() if send_mail else _credentials_present()
     if mail_rc != exitcodes.OK:
         print("\n第 2 步未通过:没有可用的邮件通道,或测试邮件没有发出。")
         print("  配置凭据:bw auth set smtp_primary --code-file <文件>(文件里一行账号、一行授权码)")
         print("  然后重新运行 bw setup。")
         return mail_rc
-    print("  第 2 步通过:请确认测试邮件已经进了收件箱。\n")
+    if send_mail:
+        print("  第 2 步通过:请确认测试邮件已经进了收件箱。\n")
+    else:
+        print("  第 2 步通过(演练模式,没有发信)。\n")
 
     print("第 3 步 / 3:验证轮(按当前配置采集;notify.enabled 为 false 时只记录不发信)")
     round_rc = run_round(trigger="manual")
@@ -217,6 +241,26 @@ def _setup() -> int:
     print("  2. 确认无误后,把 config.yaml 里 notify.enabled 设为 true。")
     print("  3. 运行 bw install-tasks --apply 注册计划任务,再用 bw doctor 复查。")
     return exitcodes.OK
+
+
+def _credentials_present() -> int:
+    """演练模式的第 2 步:只看凭据是否已存,不发信。"""
+    from . import secrets
+    from .config import load_config
+
+    try:
+        config = load_config(paths.CONFIG_PATH)
+    except Exception as e:
+        print(f"  [FAIL] 配置读取失败: {e}")
+        return exitcodes.ALERT
+    ok = False
+    for name in ("smtp_primary", "smtp_secondary"):
+        if getattr(config, name, None) is None:
+            continue
+        present = secrets.load_password(name) is not None
+        print(f"  [{'PASS' if present else 'FAIL'}] {name}: {'凭据已存' if present else '凭据未配置'}")
+        ok = ok or present
+    return exitcodes.OK if ok else exitcodes.ALERT
 
 
 def _print_log(lines: int) -> int:

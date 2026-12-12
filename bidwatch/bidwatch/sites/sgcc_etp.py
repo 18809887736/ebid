@@ -92,7 +92,9 @@ class SgccEtpAdapter(SiteAdapter):
             if resp.status_code != 200:
                 log.warning("门户 HTTP %s,会话可能不完整", resp.status_code)
         except Exception as e:
+            # 必须回报失败:只写一条警告就返回空结果,会被当成「真空窗」而不告警(2026-12-12 实测连接超时即如此)
             log.warning("门户打开失败: %s", e)
+            StopNote(ctx, "门户").set(f"请求失败(门户打不开: {str(e)[:60]})").finish(False, 0)
             return
         for notice_type, menu in _MENUS.items():
             stop = StopNote(ctx, notice_type)
@@ -132,6 +134,7 @@ class SgccEtpAdapter(SiteAdapter):
                         deadline=norm_time(it.get("openbidTime")),   # 开标时间(DATA-25)
                         purchaser=(it.get("bidOrg") or "").strip() or None,
                         project_no=(str(it.get("businessInfo") or it.get("code") or "").strip()) or None,
+                        channel="接口列表",
                     )
                     count += 1
                 log.info("%s 第 %d 页: %d 条", notice_type, page_no, count)

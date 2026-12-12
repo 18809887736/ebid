@@ -45,6 +45,9 @@ class CdtPortalAdapter(SiteAdapter):
     async def scrape_list(self, ctx, window) -> AsyncIterator[NoticeItem]:
         if not self.keywords:
             log.warning("ego 桥需要逐词查询,本轮无关键词(SITE-05:门户无全量列表页翻页通道)")
+            report = (ctx or {}).get("note_stop")
+            if report:
+                report("配置:请求失败(词库为空,无法逐词查询)")   # 不回报就会被当成真空窗
             return
         result = await _run_bridge(self.keywords, self.ego_exe, self.timeout_s)
         if not result.ok:
@@ -63,6 +66,7 @@ class CdtPortalAdapter(SiteAdapter):
                 search_hit=True,   # FR-20:来自站内关键词搜索,放行
                 purchaser=(row.get("purchase_unit") or "").strip() or None,
                 project_no=(str(row.get("message_no") or "").strip()) or None,
+                channel="站内搜索",
                 content=None,
             )
 

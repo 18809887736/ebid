@@ -110,7 +110,8 @@ def row_to_fields(row: dict) -> dict | None:
     return {"native_id": rid, "title": title, "url": url,
             "pub_date": norm_date(row.get("noticePublishTime") or row.get("publishTime")),
             "deadline": norm_time(row.get("bidEndTime")),   # DATA-25
-            "purchaser": (str(row.get("publishOrgName") or "").strip()) or None}
+            "purchaser": (str(row.get("publishOrgName") or "").strip()) or None,
+            "channel": "接口列表"}
 
 
 @register
@@ -132,28 +133,40 @@ class SgccEcpAdapter(SiteAdapter):
         full = False
         async with LocalBrowser(headless=self.headless) as lb:
             page = await lb.new_page()
+            async def fetch(page_no: int):
+                """调一次列表接口:成功返回 (200, 解析后的 JSON, ""),失败返回 (状态码, None, 原因)。"""
+                try:
+                    status, text = await page.evaluate(_POST_JS, [_LIST_API, list_body(page_no, menu=self.menu_id)])
+                except Exception as e:
+                    return 0, None, f"请求异常: {str(e)[:80]}"
+                if status != 200:
+                    return status, None, f"HTTP {status}"
+                try:
+                    data = json.loads(text)
+                except (json.JSONDecodeError, ValueError):
+                    return status, None, "返回非 JSON"
+                if not isinstance(data, dict) or data.get("successful") is not True:
+                    return status, None, f"接口未就绪({str(data)[:60]!r})"
+                return status, data, ""
+
             try:
                 await page.goto(LIST_URL, wait_until="domcontentloaded", timeout=45000)
             except Exception:
                 pass   # SPA 加载事件可能不齐,以接口结果为准
-            await page.wait_for_timeout(6000)
-            for page_no in range(1, max_pages + 1):
-                try:
-                    status, text = await page.evaluate(_POST_JS, [_LIST_API, list_body(page_no, menu=self.menu_id)])
-                except Exception as e:
-                    log.warning("国网列表接口第 %d 页请求失败: %s", page_no, e)
-                    stop.set("请求失败")
-                    break
-                if status != 200:
-                    log.warning("国网列表接口第 %d 页 HTTP %s", page_no, status)
-                    stop.set(f"请求失败(HTTP {status})")
-                    break
-                try:
-                    data = json.loads(text)
-                except (json.JSONDecodeError, ValueError):
-                    log.warning("国网列表接口第 %d 页返回非 JSON", page_no)
-                    stop.set("请求失败(返回非 JSON)")
-                    break
+            # 确定性等待(FR-15):页面刚打开时会话还没建立,接口会拒绝或返回非预期内容。
+            # 不固定等 6 秒,而是每秒试一次第 1 页,直到接口正常回应为止,最多约 20 秒。
+            status, data, error = await fetch(1)
+            attempts = 0
+            while data is None and attempts < 20:
+                attempts += 1
+                await page.wait_for_timeout(1000)
+                status, data, error = await fetch(1)
+            if attempts:
+                log.info("国网列表接口在第 %d 次重试时就绪", attempts + 1)
+
+            full = False
+            page_no = 1
+            while data is not None and page_no <= max_pages:
                 rows = extract_rows([data])
                 full = len(rows) >= _PAGE_SIZE
                 if page_no == 1:
@@ -166,7 +179,14 @@ class SgccEcpAdapter(SiteAdapter):
                 if len(rows) < _PAGE_SIZE:
                     stop.set("翻完")
                     break   # 翻完
+                if page_no == max_pages:
+                    break
                 await page.wait_for_timeout(1500)   # 礼貌间隔(01 §3)
+                page_no += 1
+                status, data, error = await fetch(page_no)
+            if data is None:
+                log.warning("国网列表接口第 %d 页取数失败: %s", page_no, error)
+                stop.set(f"请求失败({error})")
         stop.finish(full, max_pages)
 
     async def scrape_detail(self, ctx, url: str) -> str | None:

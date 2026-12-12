@@ -123,6 +123,23 @@ def install_tasks(dry_run: bool = True) -> int:
     return 0 if ok else 2
 
 
+def set_tasks_enabled(enabled: bool) -> tuple[bool, list[tuple[bool, str]]]:
+    """启用(bw start)或禁用(bw stop)全部计划任务。
+
+    禁用后不再自动巡检,看门狗也一起停——这是有意停机,与「任务失效」不同;
+    之后的 doctor 会把禁用状态报成 FAIL,提醒监控当前是停着的。
+    """
+    verb = "Enable" if enabled else "Disable"
+    proc = _ps(f"Get-ScheduledTask -TaskName '{TASK_PREFIX}-*' -ErrorAction Stop | {verb}-ScheduledTask | Out-Null")
+    if proc.returncode != 0:
+        return False, [(False, f"{verb}-ScheduledTask 失败: {_err(proc)}")]
+    _, results = verify_tasks()
+    if enabled:
+        return all(passed for passed, _ in results), results
+    # 停止成功的标志恰好相反:三个任务都处于禁用状态
+    return all("「Disabled」" in message for _, message in results), results
+
+
 def remove_tasks() -> int:
     names = [t["name"] for t in task_definitions()]
     proc = _ps(f"Get-ScheduledTask -TaskName '{TASK_PREFIX}-*' -ErrorAction SilentlyContinue "
@@ -157,7 +174,8 @@ def verify_tasks() -> tuple[bool, list[tuple[bool, str]]]:
             "Write-Output ('BOUNDARY=' + $t.Triggers[0].StartBoundary); "
             "Write-Output ('TRIGGERS=' + @($t.Triggers).Count); "
             "if ($i.NextRunTime) { Write-Output ('NEXT=' + $i.NextRunTime.ToString('s')) } else { Write-Output 'NEXT=' }; "
-            "Write-Output ('BATTERY=' + $t.Settings.DisallowStartIfOnBatteries) } "
+            "Write-Output ('BATTERY=' + $t.Settings.DisallowStartIfOnBatteries); "
+            "Write-Output ('STATE=' + [string]$t.State) } "
             "else { Write-Output 'MISSING' }"
         )
         proc = _ps(ps)
@@ -179,6 +197,9 @@ def verify_tasks() -> tuple[bool, list[tuple[bool, str]]]:
         elif t.get("kind") == "watchdog" and fields.get("TRIGGERS") != str(WATCHDOG_TRIGGER_COUNT):
             results.append(fail(f"{t['name']}: 已注册,但只有 {fields.get('TRIGGERS') or '0'} 个触发器"
                                 f"(应为 {WATCHDOG_TRIGGER_COUNT} 个每小时触发器;install-tasks --apply 可修正)"))
+        elif fields.get("STATE") not in ("Ready", "Running"):
+            results.append(fail(f"{t['name']}: 任务当前是「{fields.get('STATE') or '未知'}」状态,"
+                                "不会自动运行(被禁用时用 bw start 重新启用)"))
         elif fields.get("BATTERY") == "True":
             results.append(fail(f"{t['name']}: 电池供电时不允许启动(到点会静默跳过;install-tasks --apply 可修正)"))
         elif not fields.get("NEXT"):

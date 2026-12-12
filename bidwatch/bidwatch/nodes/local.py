@@ -47,12 +47,19 @@ class LocalBrowser:
         return self
 
     async def __aexit__(self, *exc) -> None:
-        for closer in (self._browser, self._pw):
-            if closer is not None:
-                try:
-                    await closer.close()
-                except Exception:
-                    pass
+        # 先关浏览器,再停 Playwright 驱动连接(它只有 stop(),没有 close())。
+        # 驱动连接不正常结束,进程退出时会打出一串「unclosed transport」警告。
+        if self._browser is not None:
+            try:
+                await self._browser.close()
+            except Exception:
+                pass
+        if self._pw is not None:
+            try:
+                await self._pw.stop()
+            except Exception:
+                pass
+        self._browser = self._pw = None
         self.context = None
 
     async def new_page(self):
