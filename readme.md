@@ -7,6 +7,7 @@
 | [`bidwatch/`](bidwatch/) | 现行监控程序(Windows 本机 Python + Playwright)。运行、运维、故障对照、回滚见 [`bidwatch/RUNBOOK.md`](bidwatch/RUNBOOK.md) | 现行 |
 | [`docs/requirements/`](docs/requirements/README.md) | 需求(01–09):做什么。编号 `FR` / `SITE` / `DATA` / `NFR` / `OPS` / `ACC` / `W` … 从该目录的 README 读起 | 现行 |
 | [`docs/design/架构设计.md`](docs/design/架构设计.md) | 怎么建。§18 是落地差异,与前文冲突时以它为准 | 现行 |
+| [`docs/design/实现对照.md`](docs/design/实现对照.md) | 需求里每一条现在的实现状态:已实现、部分、有意未做 | 现行 |
 | [`phase2-reference/`](phase2-reference/README.md) | 二期站点的第三方参考代码:只读参考,不搬进 bidwatch | 参考 |
 | `ebid-monitor/` | v2.1 容器版(Docker)。2026-11-20 起停摆,已被 bidwatch 取代;`data/ebid.db` 是旧数据迁移的来源 | 遗留 |
 | `espic-linux/` | 国电投的旧方案(自动过人机验证),不再运行 | 遗留 |
