@@ -97,6 +97,19 @@ CREATE TABLE IF NOT EXISTS scan_seen (
   PRIMARY KEY (site, fp)
 );
 
+CREATE TABLE IF NOT EXISTS scanned_titles (
+  site TEXT NOT NULL,
+  native_id TEXT NOT NULL,           -- 站内标识;按它去重(门户类站点所有公告的链接是同一个入口页,不能按链接去重)
+  url TEXT,
+  title TEXT NOT NULL,
+  pub_date TEXT,
+  channel TEXT,
+  first_seen TEXT NOT NULL,
+  last_seen TEXT NOT NULL,
+  PRIMARY KEY (site, native_id)
+);
+CREATE INDEX IF NOT EXISTS idx_scanned_titles_last_seen ON scanned_titles(last_seen);
+
 CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY,
   value TEXT
@@ -118,6 +131,7 @@ _MIGRATIONS = (
     "ALTER TABLE site_runs ADD COLUMN stop_reason TEXT",   # 翻页停止原因(FR-16、DATA-03)
     "ALTER TABLE notices ADD COLUMN project_no TEXT",      # 项目/招标编号(DATA-02)
     "ALTER TABLE notices ADD COLUMN channel TEXT",         # 采集通道(DATA-02)
+    "DROP TABLE IF EXISTS seen_titles",   # 词库预演素材表的旧版(按链接去重,已由 scanned_titles 取代)
 )
 
 

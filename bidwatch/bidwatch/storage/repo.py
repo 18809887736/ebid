@@ -268,6 +268,36 @@ def kv_set(conn: sqlite3.Connection, key: str, value: str) -> None:
     conn.commit()
 
 
+# ---------- 最近扫描到的标题(含未命中;供词库预演,OPS-11) ----------
+
+def seen_titles_record(conn: sqlite3.Connection, site: str, rows: list) -> None:
+    """rows: [(title, native_id, url, pub_date, channel)];按「站点 + 站内标识」去重,重复出现只刷新 last_seen。"""
+    if not rows:
+        return
+    ts = now()
+    conn.executemany(
+        """INSERT INTO scanned_titles (site, native_id, url, title, pub_date, channel, first_seen, last_seen)
+           VALUES (?,?,?,?,?,?,?,?)
+           ON CONFLICT(site, native_id) DO UPDATE SET url=excluded.url, title=excluded.title,
+             pub_date=excluded.pub_date, channel=excluded.channel, last_seen=excluded.last_seen""",
+        [(site, r[1], r[2], r[0], r[3], r[4], ts, ts) for r in rows],
+    )
+    conn.commit()
+
+
+def seen_titles_recent(conn: sqlite3.Connection, days: int = 7) -> list[sqlite3.Row]:
+    cutoff = (clock.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    return conn.execute("SELECT site, native_id, url, title, pub_date FROM scanned_titles "
+                       "WHERE last_seen >= ? ORDER BY last_seen DESC", (cutoff,)).fetchall()
+
+
+def seen_titles_prune(conn: sqlite3.Connection, keep_days: int = 8) -> int:
+    cutoff = (clock.now() - timedelta(days=keep_days)).isoformat(timespec="seconds")
+    cur = conn.execute("DELETE FROM scanned_titles WHERE last_seen < ?", (cutoff,))
+    conn.commit()
+    return cur.rowcount
+
+
 # ---------- 轮次明细保留期(DATA-23) ----------
 
 def prune_runs(conn: sqlite3.Connection, keep_days: int = 400) -> int:

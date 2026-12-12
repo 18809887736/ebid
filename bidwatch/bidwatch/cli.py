@@ -50,8 +50,12 @@ def main(argv: list[str] | None = None) -> int:
     p_h.add_argument("--limit", type=int, default=50)
     p_h.add_argument("--export", default=None, help="导出 CSV 路径")
 
-    p_v = sub.add_parser("vocab", help="词库对最近公告预演匹配(OPS-11/Q-11)")
+    p_v = sub.add_parser("vocab", help="词库预演:对最近扫描到的全部公告标题(含未命中)试一遍词库(OPS-11/Q-11)")
     p_v.add_argument("--days", type=int, default=7)
+    p_v.add_argument("--include", default=None, help="临时核心词,逗号分隔(不传则用 config 里的)")
+    p_v.add_argument("--batch", dest="batch", default=None, help="临时批次穿透词,逗号分隔")
+    p_v.add_argument("--exclude", default=None, help="临时排除词,逗号分隔")
+    p_v.add_argument("--show", type=int, default=30, help="每类最多列出多少条")
 
     sub.add_parser("status", help="运行状态一览:最近几轮、各站、待发、看门狗、计划任务(OPS-03)")
     p_setup = sub.add_parser("setup", help="上线引导(OPS-10):自检 → 凭据与真实测试邮件 → 验证轮,三步都过才算可以开启通知")
@@ -152,7 +156,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "vocab":
         from .history import preview_vocab
-        return preview_vocab(days=args.days)
+
+        def split(value):
+            return [w.strip() for w in value.split(",") if w.strip()] if value else None
+        return preview_vocab(days=args.days, include=split(args.include), batch_penetrate=split(args.batch),
+                           exclude=split(args.exclude), show=args.show)
 
     if args.cmd in ("start", "stop", "restart"):
         from .schedule import set_tasks_enabled

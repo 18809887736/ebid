@@ -16,7 +16,8 @@
 | 查历史公告 | `bw history --kw AVC --days 7` |
 | 看灰度站的命中 | `bw history --status gray` |
 | 导出 CSV | `bw history --days 30 --export runtime\export.csv` |
-| 词库预演(改词前) | `bw vocab` |
+| 词库预演(改词前) | `bw vocab`(对最近 7 天**扫描到的全部公告**按 config 里的词库重新判定,含未命中的);
+| 临时试几个词、不动配置 | `bw vocab --include "AVC,储能" --exclude "研究"`(还可加 `--batch`、`--days`、`--show` |
 | 看运行状态 | `bw status`(最近几轮、各站与停止原因、待发、看门狗、计划任务的下次运行时间) |
 | 看最近的日志 | `bw log --lines 80` |
 | 自检 | `bw doctor` |

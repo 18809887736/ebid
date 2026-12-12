@@ -192,3 +192,20 @@ def test_project_no_is_stored_and_shown(conn):
     conn.commit()
     row = conn.execute("SELECT * FROM notices WHERE dedup_key=?", (key,)).fetchone()
     assert "编号:" not in build_digest([row])[0]
+
+
+def test_seen_titles_keeps_unmatched_and_rolls(conn):
+    """OPS-11 的素材:最近扫描到的全部标题(含未命中)按站点+链接去重,按日滚动。"""
+    repo.seen_titles_record(conn, "cweme", [("AVC 公告", "n1", "https://x/1", "2026-12-10", "列表接口"),
+                                         ("不相关公告", "n2", "https://x/2", "2026-12-10", "列表接口")])
+    repo.seen_titles_record(conn, "cweme", [("不相关公告", "n2", "https://x/2", "2026-12-10", "列表接口")])   # 重复只刷新
+    # 门户类站点:链接都是同一个入口页,按站内标识区分
+    repo.seen_titles_record(conn, "cdt_portal", [("AGC 公告甲", "1877107", "https://p/list", "2026-12-10", "站内搜索"),
+                                               ("AGC 公告乙", "1877108", "https://p/list", "2026-12-10", "站内搜索")])
+    rows = repo.seen_titles_recent(conn, days=7)
+    assert len(rows) == 4 and {r["title"] for r in rows} == {"AVC 公告", "不相关公告", "AGC 公告甲", "AGC 公告乙"}
+    assert repo.seen_titles_record(conn, "cweme", []) is None
+    assert repo.seen_titles_prune(conn, keep_days=8) == 0
+    conn.execute("UPDATE scanned_titles SET last_seen='2020-01-01T00:00:00'")
+    conn.commit()
+    assert repo.seen_titles_prune(conn, keep_days=8) == 4

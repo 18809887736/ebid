@@ -197,6 +197,7 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
             _toast_once(conn, "backup_fail", f"今日数据库备份不可用:{str(e)[:160]}")
         try:
             repo.scan_seen_prune(conn, keep_days=8)   # FR-42 已扫描指纹按日滚动(覆盖 7 天回看上限)
+            repo.seen_titles_prune(conn, keep_days=8)  # 词库预演素材同样按日滚动
         except Exception:
             log.exception("scan_seen 清理失败")
         try:
@@ -437,6 +438,7 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
     now_dt = clock.now()
     span_cutoff = now_dt - timedelta(days=config.pub_date_span_days)
     oldest_pub = None   # 本轮取到的最旧发布日期(过滤之前的全部条目),用于判断页数上限是否切掉了窗口
+    scanned_rows: list[tuple[str, str, str, str | None, str | None]] = []   # (标题, 站内标识, 链接, 发布日期, 通道),含未命中
     for item in items:
         if item.pub_date:
             try:
@@ -454,6 +456,7 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
             item.url = meta.base_url
         if item.content:
             item.content = safety.clean_block(item.content, MAX_CONTENT_CHARS)
+        scanned_rows.append((item.title, item.native_id or item.url, item.url, item.pub_date, item.channel))
         # 噪音过滤
         if classify.is_notice_noise(item.title, item.url):
             out.skipped_noise += 1
@@ -553,6 +556,10 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
         out.status = "partial"
         out.error = "到达页数上限且可能漏采(最旧一条 {} 仍晚于窗口起点 {}): {}".format(
             oldest_pub, window.start.date(), "; ".join(limited)[:160])
+    try:
+        repo.seen_titles_record(conn, sc.key, scanned_rows)   # 词库预演的素材:本轮扫到的全部标题
+    except Exception:
+        log.exception("seen_titles 写入失败(只影响 vocab 预演)")
     _write_site_run(conn, run_id, window, out)
     repo.health_update(conn, sc.key, ok=True, status=out.status)
     return out

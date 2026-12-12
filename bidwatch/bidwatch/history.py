@@ -71,39 +71,68 @@ def print_history(rows: list[sqlite3.Row]) -> None:
 
 
 def preview_vocab(db_path: Path | None = None, days: int = 7, include: list[str] | None = None,
-                  batch_penetrate: list[str] | None = None, exclude: list[str] | None = None) -> int:
-    """词库预演(OPS-11/Q-11):对最近 N 天已采集公告按当前词库重新判定,显示命中词/穿透触发。"""
+                  batch_penetrate: list[str] | None = None, exclude: list[str] | None = None,
+                  show: int = 30) -> int:
+    """词库预演(OPS-11、Q-11):对最近 N 天**扫描到的全部公告标题**(含未命中的)按给定词库重新判定。
+
+    不传词库就用 config.yaml 里的现词库——所以「改词库前」的用法是:先临时传入想试的词,
+    或改好 config 再运行。输出四类计数:命中、待穿透(标题只含概括词)、排除、未命中,并列出前三类。
+    数据库以只读方式打开。
+    """
     from .config import load_config
+    from .matcher import KeywordMatcher
+    from .storage import repo
+
     try:
         cfg = load_config(paths.CONFIG_PATH)
         include = include if include is not None else cfg.include
         batch_penetrate = batch_penetrate if batch_penetrate is not None else cfg.batch_penetrate
         exclude = exclude if exclude is not None else cfg.exclude
-    except Exception:
+        site_names = {s.key: s.name for s in cfg.sites.values()}
+    except Exception as e:
+        if include is None:
+            print(f"配置读取失败,也没有传入词库: {e}")
+            return 2
         include = include or []
+        batch_penetrate = batch_penetrate or []
+        exclude = exclude if exclude is not None else []
+        site_names = {}
     if not include:
         print("词库 include 为空,无法预演")
         return 2
     matcher = KeywordMatcher(include, batch_penetrate, exclude)
-    rows = query_notices(db_path, days=days, limit=500)
+    conn = _ro_conn(db_path)
+    try:
+        rows = repo.seen_titles_recent(conn, days)
+    finally:
+        conn.close()
     if not rows:
-        print(f"最近 {days} 天库内无公告——先跑一轮采集(python -m bidwatch run --site <站>)再预演")
+        print(f"最近 {days} 天还没有扫描记录——先跑一轮( bw run )再预演。")
         return 2
-    hit = pen = miss = ex = 0
+
+    hits: list[tuple[str, str, str]] = []
+    pens: list[tuple[str, str, str]] = []
+    exs: list[tuple[str, str, str]] = []
+    miss = 0
     for r in rows:
-        result = matcher.classify_title(str(r["title"]))
-        if result.excluded_by:
-            ex += 1
-            print(f"  [排除·{result.excluded_by}] {str(r['title'])[:60]}")
-        elif result.matched:
-            hit += 1
-            print(f"  [命中·{result.matched_by}] {str(r['title'])[:60]}")
-        elif result.need_penetration:
-            pen += 1
-            print(f"  [穿透·{result.penetrate_trigger}] {str(r['title'])[:60]}"
-                  + ("  (库内有正文,可二次判定)" if r["content"] else "  (无正文)"))
+        res = matcher.classify_title(str(r["title"]))
+        site = site_names.get(r["site"], r["site"])
+        if res.excluded_by:
+            exs.append((res.excluded_by, site, str(r["title"])))
+        elif res.matched:
+            hits.append((res.matched_by.split("|")[0], site, str(r["title"])))
+        elif res.need_penetration:
+            pens.append((res.penetrate_trigger or "", site, str(r["title"])))
         else:
             miss += 1
-    print(f"\n预演结果({len(rows)} 条, 最近 {days} 天): 命中 {hit} | 待穿透 {pen} | 排除 {ex} | 未命中 {miss}")
-    print("调整词库请编辑 bidwatch/config.yaml(改完即生效,FR-23)")
+
+    print(f"词库预演:最近 {days} 天扫描到的 {len(rows)} 条公告(含未命中)")
+    print(f"  核心词 {len(matcher.include)} 个、穿透词 {len(matcher.batch_penetrate)} 个、排除词 {len(matcher.exclude)} 个")
+    print(f"  结果: 标题命中 {len(hits)} | 待穿透 {len(pens)} | 被排除 {len(exs)} | 未命中 {miss}")
+    for title_text, items in (("标题命中", hits), ("待穿透(标题只含概括词,要看正文)", pens), ("被排除词挡掉", exs)):
+        print(f"\n【{title_text}】共 {len(items)} 条" + (f",列出前 {min(show, len(items))} 条" if len(items) > show else ""))
+        for word, site, title in items[:show]:
+            print(f"  [{word}] {site} | {title[:52]}")
+    print("\n改词库请编辑 config.yaml 的 keywords(改完下一轮生效);"
+          "也可以用 --include / --exclude 直接传入想试的词,不动配置。")
     return 0
