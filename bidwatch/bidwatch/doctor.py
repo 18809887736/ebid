@@ -14,6 +14,12 @@ DISK_MIN_GB = 2.0
 
 
 def run_doctor(ego_smoke: bool = False) -> int:
+    checks = collect_checks(ego_smoke=ego_smoke)
+    return checks
+
+
+def collect_checks(ego_smoke: bool = False) -> list[tuple[str, str, str]]:
+    """跑全部自检项,返回 [(PASS/FAIL/WARN, 名称, 详情)];打印与退出码由 run_doctor 负责。"""
     checks: list[tuple[str, str, str]] = []   # (PASS/FAIL/WARN, name, detail)
     raw_cfg = {}
 
@@ -254,7 +260,7 @@ def _clock_check() -> tuple[str, str, str]:
 def _interpreter_check() -> tuple[str, str, str]:
     """命令行里直接敲 python 会落到哪个解释器。
 
-    这台机器的 PATH 里,微软商店的占位程序(WindowsApps\python.exe)排在 miniconda 之前:直接敲
+    这台机器的 PATH 里,微软商店的占位程序(WindowsApps\\python.exe)排在 miniconda 之前:直接敲
     `python -m bidwatch ...` 什么也不会执行,看起来像命令成功了却没有效果。所以一律用 `bw`。
     """
     import os

@@ -54,6 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     p_v.add_argument("--days", type=int, default=7)
 
     sub.add_parser("status", help="运行状态一览:最近几轮、各站、待发、看门狗、计划任务(OPS-03)")
+    sub.add_parser("setup", help="上线引导(OPS-10):自检 → 凭据与真实测试邮件 → 验证轮,三步都过才算可以开启通知")
     p_log = sub.add_parser("log", help="看最近的运行日志(默认 40 行)")
     p_log.add_argument("--lines", type=int, default=40)
     p_st = sub.add_parser("selftest", help="标定回归(SITE-G5;夹具默认,--live 真站)")
@@ -147,6 +148,9 @@ def main(argv: list[str] | None = None) -> int:
         from .history import preview_vocab
         return preview_vocab(days=args.days)
 
+    if args.cmd == "setup":
+        return _setup()
+
     if args.cmd == "log":
         return _print_log(args.lines)
 
@@ -167,6 +171,52 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"「{args.cmd}」尚未实现——分期见 docs/design/架构设计.md §17。")
     return exitcodes.ALERT
+
+
+def _setup() -> int:
+    """上线引导(OPS-10,设计稿 §14):第 1 步自检,第 2 步凭据加一封真实测试邮件,第 3 步跑一轮验证。
+    三步都通过,才建议把 notify.enabled 打开并注册计划任务;任何一步失败都会停下并说明下一步怎么做。"""
+    from .doctor import collect_checks
+    from .engine import run_round
+    from .logsetup import setup_logging
+
+    setup_logging()
+    print("bidwatch 上线引导:三步都通过才算可以开启通知。\n")
+    print("第 1 步 / 3:自检")
+    checks = collect_checks()
+    hard = [(s, name, detail) for s, name, detail in checks
+            if s == "FAIL" and name not in ("看门狗心跳",)]      # 看门狗要等计划任务注册后才有心跳
+    soft = [(s, name, detail) for s, name, detail in checks if s != "PASS" and (s, name, detail) not in hard]
+    for s, name, detail in hard:
+        print(f"  [FAIL] {name}: {detail}")
+    for s, name, detail in soft:
+        print(f"  [{s}] {name}: {detail}(注册计划任务后复查)")
+    if hard:
+        print("\n第 1 步未通过:先按上面的 FAIL 项修好,再重新运行 bw setup。")
+        return exitcodes.ALERT
+    print("  第 1 步通过。\n")
+
+    print("第 2 步 / 3:邮件通道(凭据 + 一封真实测试邮件)")
+    mail_rc = _mail_test()
+    if mail_rc != exitcodes.OK:
+        print("\n第 2 步未通过:没有可用的邮件通道,或测试邮件没有发出。")
+        print("  配置凭据:bw auth set smtp_primary --code-file <文件>(文件里一行账号、一行授权码)")
+        print("  然后重新运行 bw setup。")
+        return mail_rc
+    print("  第 2 步通过:请确认测试邮件已经进了收件箱。\n")
+
+    print("第 3 步 / 3:验证轮(按当前配置采集;notify.enabled 为 false 时只记录不发信)")
+    round_rc = run_round(trigger="manual")
+    if round_rc not in (exitcodes.OK,):
+        print(f"\n第 3 步未通过:验证轮退出码 {round_rc}(2 站点告警或配置错误,3 邮件失败,4 等锁顺延)。")
+        print("  用 bw status 与 bw log 看是哪一站、什么原因。")
+        return round_rc
+    print("  第 3 步通过。\n")
+    print("三步全部通过。接下来:")
+    print("  1. 新接入的站点先保持 gray: true 观察至少 3 天(用 bw history --status gray 看命中)。")
+    print("  2. 确认无误后,把 config.yaml 里 notify.enabled 设为 true。")
+    print("  3. 运行 bw install-tasks --apply 注册计划任务,再用 bw doctor 复查。")
+    return exitcodes.OK
 
 
 def _print_log(lines: int) -> int:
