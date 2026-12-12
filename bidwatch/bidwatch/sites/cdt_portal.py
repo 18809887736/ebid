@@ -34,7 +34,7 @@ def parse_rows_json(text: str) -> list[dict]:
 class CdtPortalAdapter(SiteAdapter):
     meta = SiteMeta(name="cdt_portal", display_name="大唐cdt-ec门户",
                     base_url=_BASE, node="ego",
-                    notice_types=["招标公告"])
+                    notice_types=["招标公告"], min_rows=1)   # 逐词搜索:全部核心词都为 0 不正常
 
     def __init__(self, config: dict | None = None):
         self.keywords: list[str] = list((config or {}).get("keywords") or [])

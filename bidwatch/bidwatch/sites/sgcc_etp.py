@@ -79,7 +79,7 @@ def notice_text_from_detail(text: str) -> str | None:
 class SgccEtpAdapter(SiteAdapter):
     meta = SiteMeta(name="sgcc_etp", display_name="国网电工交易专区",
                     base_url=_BASE, node="http",
-                    notice_types=list(_MENUS))
+                    notice_types=list(_MENUS), min_rows=15)   # 单页 20 条
 
     def __init__(self, config: dict | None = None):
         self.session = http.new_session()

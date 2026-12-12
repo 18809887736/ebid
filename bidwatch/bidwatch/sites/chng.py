@@ -60,7 +60,8 @@ class ChngAdapter(SiteAdapter):
     meta = SiteMeta(name="chng", display_name="华能集团电商",
                     base_url=_BASE, node="ego",
                     notice_types=["招标公告"],
-                    timeout_s=300)
+                    timeout_s=300,
+                    min_rows=10)   # 单页 20 条
 
     def __init__(self, config: dict | None = None):
         self.ego_exe: str = (config or {}).get("ego_exe") or "ego-browser"

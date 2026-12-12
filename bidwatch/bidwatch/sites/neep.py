@@ -63,7 +63,8 @@ class NeepAdapter(SiteAdapter):
                     base_url=_BASE, node="http",
                     notice_types=["非招标公告"],
                     timeout_s=600,   # 逐词查询:核心词数 × 2 类目,每次请求间隔 2–5 秒
-                    extra_hosts=("gd-prod.oss-cn-beijing.aliyuncs.com",))   # 详情页放在对象存储上(NFR-17)
+                    extra_hosts=("gd-prod.oss-cn-beijing.aliyuncs.com"),   # 详情页放在对象存储上(NFR-17)
+                    min_rows=1)   # 逐词搜索:单个词可能为 0,但全部核心词都为 0 不正常
 
     def __init__(self, config: dict | None = None):
         self.session = http.new_session()

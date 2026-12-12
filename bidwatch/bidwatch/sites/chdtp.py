@@ -108,7 +108,8 @@ class ChdtpAdapter(SiteAdapter):
     meta = SiteMeta(name="chdtp", display_name="华电集团电商",
                     base_url=_BASE, node="local",
                     notice_types=["招标公告", "非招标公告"],
-                    timeout_s=420)
+                    timeout_s=420,
+                    min_rows=10)   # 三个静态列表帧各 10 条
 
     def __init__(self, config: dict | None = None):
         self.headless = bool((config or {}).get("headless", True))

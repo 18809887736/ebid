@@ -544,3 +544,34 @@ def test_early_return_without_items_reports_failure(env, monkeypatch):
     row = conn.execute("SELECT status, error, stop_reason FROM site_runs ORDER BY rowid DESC LIMIT 1").fetchone()
     assert row["status"] == "error" and "门户打不开" in row["error"] and row["stop_reason"]
     conn.close()
+
+
+def test_zero_rows_below_floor_is_not_a_quiet_day(env, monkeypatch):
+    """RR-08:请求都成功却一条都解析不到、低于该站正常时的下限 → 失败(疑似改版或被拦截),不是真空窗;
+    没设下限的站点仍按真空窗处理。"""
+
+    def make(min_rows: int):
+        class QuietAdapter(FakeAdapter):
+            meta = SiteMeta(name="fake", display_name="假站", base_url="http://fake", node="http",
+                            min_rows=min_rows)
+
+            async def scrape_list(self, ctx, window):   # type: ignore[override]
+                if False:
+                    yield
+
+        return QuietAdapter
+
+    monkeypatch.setitem(registry._REGISTRY, "fake", make(min_rows=5))
+    assert engine.run_round(config=env, trigger="scheduled", slot="morning") == 2
+    conn = sqlite3.connect(paths.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT status, error FROM site_runs ORDER BY rowid DESC LIMIT 1").fetchone()
+    assert row["status"] == "error" and "结构校验失败" in row["error"] and "不少于 5 条" in row["error"]
+    assert conn.execute("SELECT consec_fail FROM site_health WHERE site='fake'").fetchone()[0] == 1
+    conn.close()
+
+    monkeypatch.setitem(registry._REGISTRY, "fake", make(min_rows=0))
+    assert engine.run_round(config=env, trigger="scheduled", slot="afternoon") == 0
+    conn = sqlite3.connect(paths.DB_PATH)
+    assert conn.execute("SELECT status FROM site_runs ORDER BY rowid DESC LIMIT 1").fetchone()[0] == "empty"
+    conn.close()

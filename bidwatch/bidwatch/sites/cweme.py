@@ -97,7 +97,8 @@ class CwemeAdapter(SiteAdapter):
                     base_url=_BASE, node="http",
                     notice_types=list(_CATEGORIES),
                     supports_time_query=True,
-                    timeout_s=600)   # 批次穿透要逐条取详情与 PDF
+                    timeout_s=600,   # 批次穿透要逐条取详情与 PDF
+                    min_rows=20)   # 三类各一页,通常 90 条以上
 
     def __init__(self, config: dict | None = None):
         self.session = http.new_session()

@@ -422,6 +422,12 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
             # 一条都没取到,原因是请求失败:这不是真空窗(RR-08),按失败计
             out.status = "error"
             out.error = "取数失败: " + "; ".join(failed)[:200]
+        elif getattr(meta, "min_rows", 0) > 0:
+            # 请求都「成功」却一条都解析不到,而该站正常时不少于 min_rows 条:
+            # 多半是页面改版或被拦截,不是真空窗(RR-08)
+            out.status = "error"
+            out.error = (f"结构校验失败:取到 0 条,而该站正常时不少于 {meta.min_rows} 条"
+                         "(疑似页面改版或被拦截;用 selftest --site 核对)")
         else:
             out.status = "empty"   # 真空窗;blocked/error 才算失败(§9.1)
         _write_site_run(conn, run_id, window, out)

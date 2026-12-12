@@ -120,7 +120,8 @@ class SgccEcpAdapter(SiteAdapter):
                     base_url=_BASE, node="local",
                     notice_types=["招标公告"],
                     timeout_s=420,
-                    body_access="metadata")   # 详情页只有标题与项目元信息,招标内容在须登录才能下载的附件里
+                    body_access="metadata",   # 详情页只有标题与项目元信息,招标内容在须登录才能下载的附件里
+                    min_rows=20)   # 单页 50 条
     api_patterns = ["ecpwcmcore"]   # SITE-G8
 
     def __init__(self, config: dict | None = None):

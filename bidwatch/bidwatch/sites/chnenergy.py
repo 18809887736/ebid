@@ -41,7 +41,7 @@ _BASE = "http://www.chnenergybidding.com.cn"
 class ChnenergyAdapter(SiteAdapter):
     meta = SiteMeta(name="chnenergy", display_name="国能E招",
                     base_url=_BASE, node="http",
-                    notice_types=list(CATEGORIES))
+                    notice_types=list(CATEGORIES), min_rows=20)   # 列表页固定 30 条
 
     def __init__(self, config: dict | None = None):
         self.session = http.new_session()

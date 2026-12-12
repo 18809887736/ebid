@@ -23,6 +23,9 @@ class SiteMeta:
     body_access: str = "full"
     # 该站公告链接可能出现的其他主机(NFR-17 链接白名单);默认只放行入口主机
     extra_hosts: tuple[str, ...] = ()
+    # 请求成功却一条都解析不到时的判断依据:正常时该站每次至少能取到多少条。
+    # 低于它说明很可能不是「没有公告」,而是页面改版或被拦截(RR-08);0 表示不做这个判断(如逐词搜索可能真的没有结果)
+    min_rows: int = 0
     supports_time_query: bool = False  # SITE-05:支持发布时间窗查询的站才按窗口取数
 
 
