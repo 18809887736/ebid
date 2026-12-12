@@ -62,6 +62,7 @@ class CdtPortalAdapter(SiteAdapter):
                 deadline=norm_time(row.get("deadline")),
                 search_hit=True,   # FR-20:来自站内关键词搜索,放行
                 purchaser=(row.get("purchase_unit") or "").strip() or None,
+                project_no=(str(row.get("message_no") or "").strip()) or None,
                 content=None,
             )
 

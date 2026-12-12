@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import exitcodes, paths
+from . import clock
 from .storage import db, repo
 
 log = logging.getLogger("bidwatch.watchdog")
@@ -33,7 +34,7 @@ def record_heartbeat(now: datetime | None = None) -> None:
     看门狗自己也会停跑而无人知晓(2026-12-11 实测:注册时「每小时重复」未生效,7 小时没运行且没有任何痕迹),
     所以由巡检轮次和 doctor 读这个时间戳反过来监视它(RR-01 的反向检查)。
     """
-    now = now or datetime.now()
+    now = now or clock.now()
     conn = db.connect(paths.DB_PATH)
     try:
         db.init_schema(conn)
@@ -44,7 +45,7 @@ def record_heartbeat(now: datetime | None = None) -> None:
 
 def heartbeat_age(now: datetime | None = None) -> timedelta | None:
     """看门狗最近一次运行距今的时间;从未运行或读不到返回 None。"""
-    now = now or datetime.now()
+    now = now or clock.now()
     try:
         if not paths.DB_PATH.exists():
             return None
@@ -90,7 +91,7 @@ def _expected_slot_deadline(now: datetime) -> tuple[datetime, datetime] | None:
 
 
 def run_watchdog(now: datetime | None = None, notify_fn=None) -> int:
-    now = now or datetime.now()
+    now = now or clock.now()
     paths.ensure_runtime_dirs()
     from .logsetup import setup_logging
     setup_logging()   # 计划任务直接运行 watchdog 命令时没有别的入口初始化日志:不调用就没有任何日志输出

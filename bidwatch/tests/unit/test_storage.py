@@ -155,3 +155,40 @@ def test_requeue_clears_delivery_ledger(conn):
     repo.mark_notified(conn, [k])
     repo.requeue_for_deadline_change(conn, k, "2026-12-26")
     assert repo.delivered_keys(conn, "smtp_primary", "me@example.com") == set()  # 重排后不会被当成已送达
+
+
+def test_prune_runs_keeps_notices_and_recent_runs(conn):
+    """DATA-23:轮次明细按保留期清理;公告与送达台账不删。"""
+    old_id = repo.start_run(conn, trigger="manual", slot=None, version="t")
+    conn.execute("UPDATE runs SET started_at='2020-01-01T00:00:00' WHERE run_id=?", (old_id,))
+    conn.execute("INSERT INTO site_runs (run_id, site, ok) VALUES (?, 'fake', 1)", (old_id,))
+    new_id = repo.start_run(conn, trigger="manual", slot=None, version="t")
+    key = repo.save_notice(conn, site="fake", notice_type="招标公告", native_id="k",
+                          title="AVC 公告", url="http://fake/k")
+    repo.record_delivery(conn, [key], "smtp_primary", "me@example.com", success=True)
+    conn.commit()
+
+    assert repo.prune_runs(conn, keep_days=400) == 1
+    remaining = {r[0] for r in conn.execute("SELECT run_id FROM runs")}
+    assert remaining == {new_id}
+    assert conn.execute("SELECT COUNT(*) FROM site_runs").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM notices").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0] == 1
+    assert repo.prune_runs(conn, keep_days=400) == 0   # 幂等
+
+
+def test_project_no_is_stored_and_shown(conn):
+    """DATA-02 扩展字段:项目编号入库并在汇总邮件里显示;旧的查询结果没有这一列时不报错。"""
+    from bidwatch.notify.digest import build_digest
+    key = repo.save_notice(conn, site="cweme", notice_type="招标公告", native_id="p1",
+                           title="AVC 公告", url="https://www.cweme.cn/x", pub_date="2026-12-10",
+                           purchaser="某电厂", project_no="CWEME-202612-001", matched_by="avc|标题")
+    row = conn.execute("SELECT * FROM notices WHERE dedup_key=?", (key,)).fetchone()
+    assert row["project_no"] == "CWEME-202612-001" and row["purchaser"] == "某电厂"
+    html_part, _ = build_digest([row], {"cweme": "犀维"})
+    assert "编号: CWEME-202612-001" in html_part and "某电厂" in html_part
+    # 没有编号的行不显示「编号」;没有这一列的旧式行对象也不报错
+    conn.execute("UPDATE notices SET project_no=NULL")
+    conn.commit()
+    row = conn.execute("SELECT * FROM notices WHERE dedup_key=?", (key,)).fetchone()
+    assert "编号:" not in build_digest([row])[0]

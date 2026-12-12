@@ -126,6 +126,7 @@ class NeepAdapter(SiteAdapter):
                                 # 本站搜索是模糊匹配(会带回「自动消防系统」这类不相关结果),所以不能一律按搜索命中放行;
                                 # 只有标题被列表截断时才标记 search_hit(FR-20),其余交给本地精确匹配
                                 search_hit=title_looks_truncated(title),
+                                project_no=nid,
                             )
                         if stop_incremental or len(rows) < _PAGE_SIZE:
                             break

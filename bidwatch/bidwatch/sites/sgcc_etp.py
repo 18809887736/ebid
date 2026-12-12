@@ -131,6 +131,7 @@ class SgccEtpAdapter(SiteAdapter):
                         pub_date=norm_date(it.get("noticePublishTime")),
                         deadline=norm_time(it.get("openbidTime")),   # 开标时间(DATA-25)
                         purchaser=(it.get("bidOrg") or "").strip() or None,
+                        project_no=(str(it.get("businessInfo") or it.get("code") or "").strip()) or None,
                     )
                     count += 1
                 log.info("%s 第 %d 页: %d 条", notice_type, page_no, count)

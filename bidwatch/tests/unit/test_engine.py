@@ -476,3 +476,52 @@ def test_site_timeout_skips_only_that_site(env, monkeypatch):
     assert rows["slow"]["status"] == "error" and "超时" in rows["slow"]["error"]
     assert rows["fake"]["status"] == "ok"
     conn.close()
+
+
+def _runs_count() -> int:
+    conn = sqlite3.connect(paths.DB_PATH)
+    try:
+        return conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_scheduled_slot_runs_once_a_day_across_days(env, monkeypatch):
+    """FR-02:同一槽位每天只算一次;跨天后同一槽位重新执行(NFR-23:时间注入)。"""
+    import bidwatch.clock as clock
+
+    monkeypatch.setattr(clock, "now", lambda: datetime(2026, 12, 11, 9, 0))
+    assert engine.run_round(config=env, trigger="scheduled", slot="morning") == 0
+    first = _runs_count()
+    assert engine.run_round(config=env, trigger="scheduled", slot="morning") == 0   # 当日再次触发:跳过
+    assert _runs_count() == first
+
+    monkeypatch.setattr(clock, "now", lambda: datetime(2026, 12, 12, 9, 0))
+    assert engine.run_round(config=env, trigger="scheduled", slot="morning") == 0   # 次日:重新执行
+    assert _runs_count() == first + 1
+    conn = sqlite3.connect(paths.DB_PATH)
+    days = sorted(r[0] for r in conn.execute("SELECT day FROM slots WHERE slot='morning'"))
+    conn.close()
+    assert days == ["2026-12-11", "2026-12-12"]
+
+
+def test_daily_report_is_sent_once_a_day(env, monkeypatch):
+    """FR-32:日报随当日首轮发出,当天后续轮次不重复;次日再发(NFR-23:时间注入)。"""
+    import bidwatch.clock as clock
+    from bidwatch.notify.mailer import Mailer
+
+    subjects: list[str] = []
+
+    def fake_send_pending(self, extra_html="", extra_text="", subject_suffix=""):
+        subjects.append(subject_suffix)
+        return "sent", False, {}
+
+    monkeypatch.setattr(Mailer, "send_pending", fake_send_pending)
+    cfg = dataclasses_replace(env, notify_enabled=True)
+    monkeypatch.setattr(clock, "now", lambda: datetime(2026, 12, 11, 9, 0))
+    engine.run_round(config=cfg, trigger="scheduled", slot="morning")
+    engine.run_round(config=cfg, trigger="scheduled", slot="afternoon")
+    assert subjects == [" + 日报", ""]
+    monkeypatch.setattr(clock, "now", lambda: datetime(2026, 12, 12, 9, 0))
+    engine.run_round(config=cfg, trigger="scheduled", slot="morning")
+    assert subjects[-1] == " + 日报"

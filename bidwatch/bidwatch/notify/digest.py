@@ -13,6 +13,14 @@ from datetime import datetime
 MAX_TITLE = 80
 
 
+def _col(row, name: str):
+    """取行的某个可选列:旧库或查询结果里没有这一列时返回 None。"""
+    try:
+        return row[name]
+    except (IndexError, KeyError):
+        return None
+
+
 def safe_title(raw: str) -> str:
     """FR-36:还原实体 → 截断 → 转义。"""
     t = html.unescape(str(raw or ""))
@@ -28,7 +36,8 @@ def safe_url(raw: str) -> str:
 
 
 def build_digest(rows: list[sqlite3.Row], site_names: dict[str, str] | None = None) -> tuple[str, str]:
-    """汇总邮件(FR-26):每条含平台、类型、标题(可点击)、发布日期、截止时间、命中词、截止变更。"""
+    """汇总邮件(FR-26):每条含平台、类型、标题(可点击)、发布日期、截止时间、命中词、截止变更;
+    有招标人、项目编号时一并给出(DATA-02)。"""
     site_names = site_names or {}
     items_html: list[str] = []
     items_text: list[str] = []
@@ -38,22 +47,29 @@ def build_digest(rows: list[sqlite3.Row], site_names: dict[str, str] | None = No
         platform = html.escape(site_names.get(r["site"], r["site"]))
         link = f'<a href="{url}">{title}</a>' if url else title
         flag = "<b>【截止变更】</b> " if r["deadline_flag"] else ""
+        extra = [(label, _col(r, column)) for label, column in
+                 (("招标人", "purchaser"), ("编号", "project_no"))]
+        extra = [(label, html.escape(str(value))) for label, value in extra if value]
+        extra_html = "".join(f"<p>{label}: {value}</p>" for label, value in extra)
+        extra_text = " ".join(f"{label}: {value}" for label, value in extra)
         items_html.append(
             f'<div style="border:1px solid #ddd;padding:10px;margin:10px 0;">'
             f"<p><b>{flag}{link}</b></p>"
             f"<p>{platform} | {html.escape(str(r['notice_type']))} | "
             f"发布: {html.escape(str(r['pub_date'] or 'N/A'))} | "
             f"截止: {html.escape(str(r['deadline'] or 'N/A'))} | "
-            f"命中: {html.escape(str(r['matched_by'] or ''))}</p></div>"
+            f"命中: {html.escape(str(r['matched_by'] or ''))}</p>"
+            f"{extra_html}</div>"
         )
         items_text.append(
             f"- {r['title']}\n  平台: {r['site']} 类型: {r['notice_type']} 发布: {r['pub_date'] or 'N/A'} "
-            f"截止: {r['deadline'] or 'N/A'} 命中: {r['matched_by'] or ''}\n  {r['url']}"
+            f"截止: {r['deadline'] or 'N/A'} 命中: {r['matched_by'] or ''}"
+            + (f" {extra_text}" if extra_text else "") + f"\n  {r['url']}"
         )
+    stamp = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
     html_part = ("<h2>bidwatch 新标汇总</h2>"
-                 f"<p>共 {len(rows)} 条 | {datetime.now():%Y-%m-%d %H:%M:%S}</p><hr>"
-                 + "".join(items_html))
-    text_part = f"bidwatch 新标汇总 共 {len(rows)} 条 {datetime.now():%Y-%m-%d %H:%M:%S}\n\n" + "\n".join(items_text)
+                 f"<p>共 {len(rows)} 条 | {stamp}</p><hr>" + "".join(items_html))
+    text_part = f"bidwatch 新标汇总 共 {len(rows)} 条 {stamp}\n\n" + "\n".join(items_text)
     return html_part, text_part
 
 

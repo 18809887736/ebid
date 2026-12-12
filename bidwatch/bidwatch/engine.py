@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import baseline, classify, exitcodes, paths, windows
+from . import clock
 from .config import AppConfig, ConfigError, SiteConfig, load_config
 from .lock import RoundLock
 from .logsetup import setup_logging
@@ -79,7 +80,7 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
         watchdog_note = _check_watchdog_heartbeat(conn)
 
         # 定时槽位幂等(FR-02):每槽每天只算一次,已完成直接跳过
-        if trigger == "scheduled" and slot and repo.slot_done(conn, datetime.now().strftime("%Y-%m-%d"), slot):
+        if trigger == "scheduled" and slot and repo.slot_done(conn, clock.now().strftime("%Y-%m-%d"), slot):
             log.info("槽位 %s 当日已完成,跳过本轮", slot)
             conn.close()
             return exitcodes.OK
@@ -135,7 +136,7 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
 
         # 通知阶段(FR-29/30/31,设计稿 §8):notify_enabled=false 时为灰度只记录不发信
         mail_status = None
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = clock.now().strftime("%Y-%m-%d")
         if config.notify_enabled:
             from .notify.desktop import notify as desktop_notify
             from .notify.digest import build_daily_report
@@ -181,10 +182,10 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
         if first_run:
             # FR-35:基线完成标记 + 激活摘要(邮件在 P2;此处先落日志)
             total = sum(o.matched for o in outcomes)
-            repo.kv_set(conn, "baseline_done", datetime.now().isoformat(timespec="seconds"))
+            repo.kv_set(conn, "baseline_done", clock.now().isoformat(timespec="seconds"))
             log.info("[基线] 首轮建档完成,共 %d 条命中进入基线库,未发信", total)
         if slot and overall == exitcodes.OK:
-            repo.mark_slot_done(conn, datetime.now().strftime("%Y-%m-%d"), slot, run_id)
+            repo.mark_slot_done(conn, clock.now().strftime("%Y-%m-%d"), slot, run_id)
             log.info("槽位完成: %s", slot)
 
         try:
@@ -198,6 +199,12 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
             repo.scan_seen_prune(conn, keep_days=8)   # FR-42 已扫描指纹按日滚动(覆盖 7 天回看上限)
         except Exception:
             log.exception("scan_seen 清理失败")
+        try:
+            pruned = repo.prune_runs(conn, keep_days=400)   # DATA-23:轮次明细保留 400 天
+            if pruned:
+                log.info("清理 %d 天前的轮次明细 %d 条", 400, pruned)
+        except Exception:
+            log.exception("轮次明细清理失败")
 
         summary = {o.key: {"status": o.status, "scanned": o.scanned, "matched": o.matched,
                            "new": o.new, "error": o.error} for o in outcomes}
@@ -223,7 +230,7 @@ def _site_alert_mails(conn, config: AppConfig) -> list[tuple[str, str, str, str,
     """(主题, HTML, 文本, 站点代号, alert|recover)。告警状态由调用方在发送成功后才记录。"""
     import html as _html
     out: list[tuple[str, str, str, str, str]] = []
-    at = datetime.now()
+    at = clock.now()
     for sc in config.enabled_sites():
         h = repo.health_get(conn, sc.key)
         if not h:
@@ -311,7 +318,7 @@ def _toast(body: str, title: str = "bidwatch") -> None:
 
 def _toast_once(conn, key: str, body: str, title: str = "bidwatch") -> None:
     """同类提醒每天至多一次(FR-34)。"""
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = clock.now().strftime("%Y-%m-%d")
     if repo.kv_get(conn, f"toast_{key}_date") == today:
         return
     repo.kv_set(conn, f"toast_{key}_date", today)
@@ -336,7 +343,7 @@ def _check_watchdog_heartbeat(conn) -> str | None:
         log.exception("看门狗心跳检查失败")
         return None
     log.warning("[看门狗心跳] %s", text)
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = clock.now().strftime("%Y-%m-%d")
     if repo.kv_get(conn, "watchdog_stale_alert_date") == today:
         return None   # 当日已提醒过:桌面通知与邮件都只发一次,不逐轮重复(FR-34)
     try:
@@ -368,7 +375,7 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
     # 窗口(§7.1):--from 覆盖起点(FR-07);否则按 last_ok_at 规则
     if from_date:
         start = datetime.fromisoformat(from_date)
-        now = datetime.now()
+        now = clock.now()
         window = windows.Window(start=start, end=now, max_pages=windows.ABS_MAX_PAGES,
                                 missed_days=(now - start).days, deep_paging=True, is_catchup=True)
     else:
@@ -421,7 +428,7 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
         repo.health_update(conn, sc.key, ok=(out.status == "empty"), status=out.status)
         return out
 
-    now_dt = datetime.now()
+    now_dt = clock.now()
     span_cutoff = now_dt - timedelta(days=config.pub_date_span_days)
     oldest_pub = None   # 本轮取到的最旧发布日期(过滤之前的全部条目),用于判断页数上限是否切掉了窗口
     for item in items:
@@ -523,6 +530,7 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
             title=item.title, url=item.url, pub_date=item.pub_date, deadline=item.deadline,
             purchaser=item.purchaser, search_hit=int(item.search_hit),
             matched_by=result.matched_by, status=status, content=item.content,
+            project_no=safety.clean_text(item.project_no, 60) if item.project_no else None,
         )
         out.new += 1
 

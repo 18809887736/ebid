@@ -54,6 +54,8 @@ def main(argv: list[str] | None = None) -> int:
     p_v.add_argument("--days", type=int, default=7)
 
     sub.add_parser("status", help="运行状态一览:最近几轮、各站、待发、看门狗、计划任务(OPS-03)")
+    p_log = sub.add_parser("log", help="看最近的运行日志(默认 40 行)")
+    p_log.add_argument("--lines", type=int, default=40)
     p_st = sub.add_parser("selftest", help="标定回归(SITE-G5;夹具默认,--live 真站)")
     p_st.add_argument("--site", required=True)
     p_st.add_argument("--live", action="store_true")
@@ -145,6 +147,9 @@ def main(argv: list[str] | None = None) -> int:
         from .history import preview_vocab
         return preview_vocab(days=args.days)
 
+    if args.cmd == "log":
+        return _print_log(args.lines)
+
     if args.cmd == "status":
         from .status import print_status
         return print_status()
@@ -162,6 +167,20 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"「{args.cmd}」尚未实现——分期见 docs/design/架构设计.md §17。")
     return exitcodes.ALERT
+
+
+def _print_log(lines: int) -> int:
+    """打印运行日志末尾若干行(FR-38):日志自动滚动,这里只读当前文件。"""
+    from . import paths
+
+    path = paths.LOG_DIR / "bidwatch.log"
+    if not path.exists():
+        print(f"还没有日志文件: {path}")
+        return exitcodes.OK
+    with open(path, encoding="utf-8", errors="replace") as f:
+        tail = f.readlines()[-max(1, min(lines, 500)):]
+    print("".join(tail), end="")
+    return exitcodes.OK
 
 
 def _mail_test() -> int:

@@ -6,11 +6,13 @@ import hashlib
 import json
 import sqlite3
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
+
+from .. import clock
 
 
 def now() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    return clock.now().isoformat(timespec="seconds")
 
 
 def make_dedup_key(site: str, notice_type: str, native_id: str | None,
@@ -31,15 +33,16 @@ def notice_exists(conn: sqlite3.Connection, dedup_key: str) -> bool:
 def save_notice(conn: sqlite3.Connection, *, site: str, notice_type: str, native_id: str | None,
                 title: str, url: str, pub_date: str | None = None, deadline: str | None = None,
                 purchaser: str | None = None, search_hit: bool = False,
-                matched_by: str | None = None, status: str = "pending", content: str | None = None) -> str:
+                matched_by: str | None = None, status: str = "pending", content: str | None = None,
+                project_no: str | None = None) -> str:
     key = make_dedup_key(site, notice_type, native_id, title, pub_date or "")
     conn.execute(
         """INSERT OR IGNORE INTO notices
            (dedup_key, site, notice_type, native_id, title, url, pub_date, deadline,
-            purchaser, search_hit, matched_by, status, content)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            purchaser, search_hit, matched_by, status, content, project_no)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (key, site, notice_type, native_id, title, url, pub_date, deadline,
-         purchaser, int(search_hit), matched_by, status, content),
+         purchaser, int(search_hit), matched_by, status, content, project_no),
     )
     conn.commit()
     return key
@@ -123,7 +126,7 @@ def record_delivery(conn: sqlite3.Connection, dedup_keys: list[str], channel: st
 # ---------- runs(FR-39) ----------
 
 def start_run(conn: sqlite3.Connection, trigger: str, slot: str | None, version: str) -> str:
-    run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+    run_id = clock.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     conn.execute(
         "INSERT INTO runs (run_id, trigger, slot, started_at, version) VALUES (?,?,?,?,?)",
         (run_id, trigger, slot, now(), version),
@@ -240,7 +243,7 @@ def scan_seen_new_count(conn: sqlite3.Connection, site: str, items: list) -> int
 
 def scan_seen_add(conn: sqlite3.Connection, site: str, items: list) -> None:
     pairs = [(_fp(site, t, u), t, u) for t, u in items]
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = clock.now().strftime("%Y-%m-%d")
     conn.executemany(
         "INSERT OR REPLACE INTO scan_seen (site, fp, day) VALUES (?,?,?)",
         [(site, p[0], today) for p in pairs])   # 列序:site=站名, fp=指纹(此前颠倒致增量停止失效)
@@ -263,3 +266,18 @@ def kv_set(conn: sqlite3.Connection, key: str, value: str) -> None:
     conn.execute("INSERT INTO kv (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                  (key, value))
     conn.commit()
+
+
+# ---------- 轮次明细保留期(DATA-23) ----------
+
+def prune_runs(conn: sqlite3.Connection, keep_days: int = 400) -> int:
+    """轮次明细只保留 keep_days 天;公告与送达台账不删。返回删除的轮次数。"""
+    cutoff = (clock.now() - timedelta(days=keep_days)).isoformat(timespec="seconds")
+    old = [r[0] for r in conn.execute("SELECT run_id FROM runs WHERE started_at < ?", (cutoff,))]
+    if not old:
+        return 0
+    marks = ",".join("?" for _ in old)
+    conn.execute(f"DELETE FROM site_runs WHERE run_id IN ({marks})", old)
+    conn.execute(f"DELETE FROM runs WHERE run_id IN ({marks})", old)
+    conn.commit()
+    return len(old)

@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS notices (
   pub_date TEXT,
   deadline TEXT,
   purchaser TEXT,
+  project_no TEXT,                  -- 项目/招标编号(DATA-02)
   search_hit INTEGER DEFAULT 0,
   matched_by TEXT,
   status TEXT NOT NULL DEFAULT 'pending',   -- pending | notified | baselined
@@ -114,6 +115,7 @@ def connect(db_path: Path) -> sqlite3.Connection:
 
 _MIGRATIONS = (
     "ALTER TABLE site_runs ADD COLUMN stop_reason TEXT",   # 翻页停止原因(FR-16、DATA-03)
+    "ALTER TABLE notices ADD COLUMN project_no TEXT",      # 项目/招标编号(DATA-02)
 )
 
 

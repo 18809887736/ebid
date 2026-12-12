@@ -167,6 +167,7 @@ class CwemeAdapter(SiteAdapter):
                         pub_date=norm_date(it.get("publish_time")),
                         deadline=norm_time(it.get("deadline")),   # DATA-25 一级字段
                         purchaser=(it.get("bid_tenderer") or "").strip() or None,
+                        project_no=(str(it.get("message_no") or "").strip()) or None,
                     )
                 if stop_incremental:
                     log.info("%s 增量停止: 第 %d 页整页已见", notice_type, page_no)

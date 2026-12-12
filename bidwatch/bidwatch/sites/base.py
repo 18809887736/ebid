@@ -39,6 +39,7 @@ class NoticeItem:
     deadline: str | None = None         # 一级字段(DATA-25),ISO 或空
     search_hit: bool = False            # FR-20:来自站内关键词搜索
     purchaser: str | None = None
+    project_no: str | None = None      # 项目/招标编号(DATA-02 扩展字段)
     content: str | None = None          # 适配器若自带正文(如接口直出)则填,引擎免二次穿透
 
     def dedup_key(self) -> str:
