@@ -51,6 +51,10 @@ def run_task(task: str, keywords: list[str], *, exe: str = "ego-browser",
     except FileNotFoundError:
         log.error("ego-browser 命令不可用(P-12:检查 PATH 与 active_version_dir 链接)")
         return EgoResult(rows=[], ok=False, error="ego-browser 不可用")
+    except OSError as e:
+        # 其余启动失败(无执行权限、不是可执行文件等)同样归为失败,不把异常抛给整轮
+        log.error("ego 桥启动失败: %s(任务=%s)", e, task)
+        return EgoResult(rows=[], ok=False, error=f"启动失败: {e}")
 
     rows: list[dict] = []
     done_ok, done_err = False, None

@@ -101,9 +101,8 @@ def _first_baselined_round(cfg):
 def test_manual_keyword_round_does_not_poison_negcache(env):
     _first_baselined_round(env)
     conn = sqlite3.connect(paths.DB_PATH)
-    assert conn.execute("SELECT COUNT(*) FROM negcache").fetchone()[0] == 1   # 基线轮用正式词库判过一次
-    conn.execute("DELETE FROM negcache")
-    conn.commit()
+    # 基线轮的公告取正文后命中 AVC:命中的不进负缓存(负缓存只记「正文已取未命中」)
+    assert conn.execute("SELECT COUNT(*) FROM negcache").fetchone()[0] == 0
     conn.close()
     engine.run_round(config=env, trigger="manual", kw=["xyz"])              # 临时词:正文里没有 xyz
     conn = sqlite3.connect(paths.DB_PATH)
@@ -196,15 +195,35 @@ def test_single_site_round_does_not_consume_baseline_for_other_sites(env, monkey
 
 # ---------- 7. ego 桥:中途失败即使已有部分行也算失败 ----------
 
-def test_ego_bridge_partial_failure_is_failure(tmp_path, monkeypatch):
+def _fake_bridge(tmp_path, monkeypatch):
     from bidwatch.nodes import ego
-    fake = tmp_path / "fake_ego.cmd"
-    fake.write_text("@echo off\r\necho {\"type\":\"row\",\"page\":1,\"kw\":\"AVC\",\"row\":{\"a\":1}}\r\n"
-                   "echo {\"type\":\"done\",\"ok\":false,\"error\":\"查询失败\"}\r\n", encoding="ascii")
-    monkeypatch.setattr(ego, "_BRIDGE", tmp_path / "ego_bridge.mjs")
+    monkeypatch.setattr(ego, "_BRIDGE", tmp_path / "ego_bridge.mjs", raising=False)
     (tmp_path / "ego_bridge.mjs").write_text("// fake\n", encoding="utf-8")
-    result = ego.run_task("cdt_portal", ["AVC"], exe=str(fake), timeout_s=30)
+    return ego
+
+
+def test_ego_bridge_partial_failure_is_failure(tmp_path, monkeypatch):
+    # 不再造假 .cmd(Linux 无法执行,Windows 上 echo 按 GBK 输出中文):直接替换子进程调用,两个平台都能跑
+    import subprocess
+    ego = _fake_bridge(tmp_path, monkeypatch)
+    out = ('{"type":"row","page":1,"kw":"AVC","row":{"a":1}}\n'
+           '{"type":"done","ok":false,"error":"查询失败"}\n')
+    monkeypatch.setattr(ego.subprocess, "run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=out, stderr=""))
+    result = ego.run_task("cdt_portal", ["AVC"], exe="ego-browser", timeout_s=30)
     assert result.ok is False and result.error == "查询失败"
+    assert len(result.rows) == 1          # 已拿到的部分行保留,但整体仍按失败处理
+
+
+def test_ego_bridge_launch_oserror_is_failure(tmp_path, monkeypatch):
+    ego = _fake_bridge(tmp_path, monkeypatch)
+
+    def boom(cmd, **kw):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(ego.subprocess, "run", boom)
+    result = ego.run_task("cdt_portal", ["AVC"], exe="ego-browser", timeout_s=30)
+    assert result.ok is False and result.rows == []
 
 
 # ---------- 8. 配置:词库必须是列表,数值错误要指明字段 ----------
@@ -270,9 +289,12 @@ def test_detail_fetch_has_total_budget(env, monkeypatch):
 
 def test_bad_from_date_is_rejected_cleanly(env, no_real_toast):
     assert engine.run_round(config=env, trigger="manual", from_date="2026/12/01") == 2
-    conn = sqlite3.connect(paths.DB_PATH)
-    assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0
-    conn.close()
+    # 日期格式在建库之前就被拒:库文件可能根本不存在;存在的话也不能有轮次记录
+    if paths.DB_PATH.exists():
+        conn = sqlite3.connect(paths.DB_PATH)
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").fetchone():
+            assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0
+        conn.close()
     assert any("日期格式" in body for _, body in no_real_toast)
 
 
