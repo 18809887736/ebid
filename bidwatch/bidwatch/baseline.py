@@ -7,8 +7,16 @@ import sqlite3
 from .storage import repo
 
 
-def is_first_run(conn: sqlite3.Connection) -> bool:
-    return repo.count_all(conn) == 0 and repo.kv_get(conn, "baseline_done") is None
+def is_first_run_for(conn: sqlite3.Connection, site: str) -> bool:
+    """该站是否处于首轮基线:还没有任何公告,且从来没有成功采集过。
+
+    按站点判断而不是按整库判断:某个站首轮失败(或那一轮只跑了单站)时,它接下来的第一次成功轮
+    仍是基线轮,存量命中不会因为别的站先跑成功而被当成新公告发出去(FR-35)。
+    """
+    health = repo.health_get(conn, site)
+    done_before = health is not None and health["last_ok_at"] is not None
+    return not done_before and conn.execute(
+        "SELECT COUNT(*) FROM notices WHERE site=?", (site,)).fetchone()[0] == 0
 
 
 def apply_baseline(conn: sqlite3.Connection, items: list[dict]) -> int:

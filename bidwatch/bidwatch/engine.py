@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
+import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -42,6 +44,7 @@ class SiteOutcome:
     skipped_seen: int = 0
     skipped_negcache: int = 0
     deadline_changes: int = 0
+    baselined: bool = False        # 本站本轮处于首轮基线(FR-35)
     stop_reasons: list[str] = field(default_factory=list)   # 各类目的翻页停止原因(FR-16、DATA-03)
     detail_fail: int = 0
     pages: int = 0
@@ -52,10 +55,51 @@ class SiteOutcome:
         return self.status in ("error", "blocked")
 
 
+_current_run_id: str | None = None   # 本进程正在执行的轮次;兜底异常时用它把轮次标成失败而不是永远「运行中」
+
+
 def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: str | None = None,
               site: str | None = None, kw: list[str] | None = None, from_date: str | None = None,
               config: AppConfig | None = None) -> int:
-    """执行一轮,返回退出码(FR-40)。site/kw/from_date 为手动轮选项(FR-07)。"""
+    """执行一轮,返回退出码(FR-40)。site/kw/from_date 为手动轮选项(FR-07)。
+
+    任何没有预料的异常都转成退出码 2:轮次记录为失败(不会停在「运行中」),并弹桌面提醒。
+    """
+    global _current_run_id
+    log = setup_logging()
+    paths.ensure_runtime_dirs()
+    registry.auto_discover()
+    if from_date:
+        try:
+            datetime.strptime(from_date[:10], "%Y-%m-%d")
+        except ValueError:
+            message = f"--from 的日期格式应为 YYYY-MM-DD,得到:{from_date!r}"
+            log.error("[参数错误] %s", message)
+            _toast(f"参数错误,本轮未执行:{message}")
+            return exitcodes.ALERT
+    _current_run_id = None
+    try:
+        return _run_round_impl(cfg_path, trigger=trigger, slot=slot, site=site, kw=kw,
+                             from_date=from_date, config=config)
+    except Exception as e:   # 兜底:凭据解密失败、磁盘错误等没有预料到的异常
+        log.exception("一轮执行中出现没有预料的异常")
+        message = f"{type(e).__name__}: {e}"[:200]
+        try:
+            conn = db.connect(paths.DB_PATH)
+            db.init_schema(conn)
+            run_id = _current_run_id or repo.start_run(conn, trigger=trigger, slot=slot, version=__version__)
+            repo.finish_run(conn, run_id, exitcodes.ALERT, sites_summary={"error": message})
+            conn.close()
+        except Exception:
+            log.exception("失败轮次记录失败")
+        _toast(f"本轮执行出错,已按退出码 2 结束:{message}")
+        return exitcodes.ALERT
+
+
+def _run_round_impl(cfg_path: Path | None = None, *, trigger: str = "manual", slot: str | None = None,
+                   site: str | None = None, kw: list[str] = None, from_date: str | None = None,
+                   config: AppConfig | None = None) -> int:
+    global _current_run_id
     log = setup_logging()
     paths.ensure_runtime_dirs()
     registry.auto_discover()
@@ -87,16 +131,16 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
 
         from . import __version__
         run_id = repo.start_run(conn, trigger=trigger, slot=slot, version=__version__)
+        _current_run_id = run_id
         log.info("==== 一轮开始 run_id=%s trigger=%s slot=%s 版本=%s ====", run_id, trigger, slot, __version__)
 
         # 词库(FR-07:手动轮 --kw 临时词覆盖)
         include = kw if kw else config.include
         matcher = KeywordMatcher(include, config.batch_penetrate, config.exclude)
 
-        # 首轮基线(FR-35)
-        first_run = baseline.is_first_run(conn)
-        if first_run:
-            log.info("[基线] 首轮运行:命中只建档不发信(status=baselined),至多一封激活摘要(P2)")
+        # 首轮基线(FR-35)按站点判断:见 _run_site 里的 baseline.is_first_run_for
+        # 临时词库的手动轮(--kw):不读也不写负缓存,否则用临时词判出的「未命中」会压掉正式词库本该命中的公告
+        transient_vocab = bool(kw)
 
         # 站点集合:config 启用站;--site 手动强制单站(FR-07,忽略 enabled=false)
         if site:
@@ -121,8 +165,9 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
                 "scan_add": lambda items, _s=sc.key: repo.scan_seen_add(conn, _s, items),
                 "pen_words": list(matcher.batch_penetrate),   # ego 桥等需要在采集端判断穿透词的适配器用
                 "note_stop": stops.append,
+                "transient_vocab": transient_vocab,
             }
-            outcome = _run_site(conn, sc, matcher, config, from_date, first_run,
+            outcome = _run_site(conn, sc, matcher, config, from_date,
                                 ctx=site_ctx, run_id=run_id, stops=stops)
             outcomes.append(outcome)
             if outcome.alerting():
@@ -163,11 +208,22 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
             mail_status, dual_fail, channel_results = mailer.send_pending(
                 extra_html=extra_html, extra_text=extra_text,
                 subject_suffix=" + 日报" if report_due else "")
-            if mail_status == "sent" and report_due:
+            # 日报经主通道或备援送出都算已发,否则 SMTP 故障期间每轮重发同一份日报
+            if report_due and (mail_status == "sent" or channel_results.get("_fallback_ok")):
                 repo.kv_set(conn, "last_report_date", today)
+            if mail_status == "sent_via_fallback":
+                # 公告与日报已由备援送达;主通道坏了要让人知道,但每天只提醒一次
+                log.warning("邮件主通道失败,本轮由备援通道送达")
+                if repo.kv_get(conn, "toast_smtp_down_date") != today:
+                    repo.kv_set(conn, "toast_smtp_down_date", today)
+                    desktop_notify("bidwatch 邮件主通道失败", "本轮公告与日报已由备援通道送达;请修复 SMTP 授权码(bw mail-test 验证)")
             if dual_fail:
                 write_spool(repo.get_pending(conn), channel_results)
-                desktop_notify("bidwatch 邮件双通道失败", "待发公告已落盘,恢复后自动补发")
+                # 提醒每天至多一次(FR-34):连续故障时不需要每轮弹窗
+                if repo.kv_get(conn, "toast_mail_fail_date") != today:
+                    repo.kv_set(conn, "toast_mail_fail_date", today)
+                    desktop_notify("bidwatch 邮件通道失败", "待发公告已落盘,恢复后自动补发"
+                                 + (";已由备援先行送达" if channel_results.get("_fallback_ok") else ""))
                 overall = exitcodes.worst(overall, exitcodes.MAIL)
             if mail_status == "no_channels":
                 # RR-05/OPS-06:通知已开启却没有任何可用邮件通道——明确按故障处理,不当正常轮次
@@ -179,11 +235,13 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
             n_pending = len(repo.get_pending(conn))
             log.info("[灰度] notify.enabled=false,只记录不发信(待发 %d 条)", n_pending)
 
-        if first_run:
-            # FR-35:基线完成标记 + 激活摘要(邮件在 P2;此处先落日志)
-            total = sum(o.matched for o in outcomes)
-            repo.kv_set(conn, "baseline_done", clock.now().isoformat(timespec="seconds"))
-            log.info("[基线] 首轮建档完成,共 %d 条命中进入基线库,未发信", total)
+        baselined = [o.key for o in outcomes if o.baselined]
+        if baselined:
+            # FR-35:基线标记(整库标记只在第一次出现基线轮时写,供历史记录)
+            if repo.kv_get(conn, "baseline_done") is None:
+                repo.kv_set(conn, "baseline_done", clock.now().isoformat(timespec="seconds"))
+            log.info("[基线] 本轮首次建档的站点 %s:命中 %d 条只建档不发信",
+                    ", ".join(baselined), sum(o.matched for o in outcomes if o.baselined))
         if slot and overall == exitcodes.OK:
             repo.mark_slot_done(conn, clock.now().strftime("%Y-%m-%d"), slot, run_id)
             log.info("槽位完成: %s", slot)
@@ -198,6 +256,7 @@ def run_round(cfg_path: Path | None = None, *, trigger: str = "manual", slot: st
         try:
             repo.scan_seen_prune(conn, keep_days=8)   # FR-42 已扫描指纹按日滚动(覆盖 7 天回看上限)
             repo.seen_titles_prune(conn, keep_days=8)  # 词库预演素材同样按日滚动
+            repo.negcache_prune(conn, keep_days=120)  # 负缓存到期后重新取正文再判
         except Exception:
             log.exception("scan_seen 清理失败")
         try:
@@ -356,8 +415,17 @@ def _check_watchdog_heartbeat(conn) -> str | None:
     return text
 
 
+DETAIL_ITEM_TIMEOUT_S = 60     # 单条公告的正文抓取超时(国网、华电每条都可能新起一个浏览器)
+DETAIL_BUDGET_S = 240        # 每站每轮用于正文抓取的总预算;超出的条目留到下一轮(FR-22 本来就会重试)
+
+
+def _vocab_fingerprint(include: list[str]) -> str:
+    """核心词库的指纹,写进负缓存:词库一变,旧的「未命中」记录自动失效。"""
+    return hashlib.sha1("|".join(sorted(include)).encode("utf-8")).hexdigest()[:12]
+
+
 def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
-              from_date: str | None, first_run: bool, ctx: dict | None = None,
+              from_date: str | None, ctx: dict | None = None,
               run_id: str | None = None, stops: list[str] | None = None) -> SiteOutcome:
     out = SiteOutcome(key=sc.key)
     try:
@@ -372,6 +440,11 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
     if hasattr(adapter, "keywords") and not getattr(adapter, "keywords", None):
         adapter.keywords = list(matcher.include[:10])
     meta = adapter.meta
+    # 首轮基线按站点判断(FR-35):要在本站的健康状态被刷新之前算
+    first_run = baseline.is_first_run_for(conn, sc.key)
+    out.baselined = first_run and not sc.gray
+    transient_vocab = bool((ctx or {}).get("transient_vocab"))
+    vocab_hash = _vocab_fingerprint(matcher.include)
 
     # 窗口(§7.1):--from 覆盖起点(FR-07);否则按 last_ok_at 规则
     if from_date:
@@ -437,6 +510,7 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
 
     now_dt = clock.now()
     span_cutoff = now_dt - timedelta(days=config.pub_date_span_days)
+    detail_deadline = time.monotonic() + DETAIL_BUDGET_S   # 正文抓取预算从此刻起算
     oldest_pub = None   # 本轮取到的最旧发布日期(过滤之前的全部条目),用于判断页数上限是否切掉了窗口
     scanned_rows: list[tuple[str, str, str, str | None, str | None]] = []   # (标题, 站内标识, 链接, 发布日期, 通道),含未命中
     for item in items:
@@ -502,13 +576,21 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
                         continue
                     result = unreadable_admission()
             else:
-                # 批次穿透(FR-19);负缓存只记「成功取回且未命中」(FR-21/RR-06)
-                if item.native_id and repo.negcache_has(conn, item.site, item.native_id):
+                # 批次穿透(FR-19);负缓存只记「成功取回且未命中」(FR-21/RR-06)。
+                # 临时词库的手动轮不读不写负缓存;正式轮按词库指纹比对,词库变了旧记录失效
+                use_negcache = item.native_id and not transient_vocab
+                if use_negcache and repo.negcache_has(conn, item.site, item.native_id, vocab_hash):
                     out.skipped_negcache += 1
+                    continue
+                if time.monotonic() > detail_deadline:
+                    out.detail_fail += 1   # 本站正文抓取预算用完:不缓存,留到下一轮
                     continue
                 detail = None
                 try:
-                    detail = asyncio.run(adapter.scrape_detail(ctx=None, url=item.url))
+                    detail = asyncio.run(asyncio.wait_for(
+                        adapter.scrape_detail(ctx=None, url=item.url), timeout=DETAIL_ITEM_TIMEOUT_S))
+                except (asyncio.TimeoutError, TimeoutError):
+                    log.warning("[%s] 详情抓取超时(%s)", sc.key, item.title[:30])
                 except Exception as e:
                     log.warning("[%s] 详情异常(%s): %s", sc.key, item.title[:30], e)
                 if not detail:
@@ -519,8 +601,8 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
                     if admit_unreadable:
                         result = unreadable_admission()
                     else:
-                        if item.native_id:
-                            repo.negcache_add(conn, item.site, item.native_id, "正文已取未命中")
+                        if use_negcache:
+                            repo.negcache_add(conn, item.site, item.native_id, "正文已取未命中", vocab_hash)
                         out.skipped_negcache += 1
                         continue
                 item.content = detail[:MAX_CONTENT_CHARS]
@@ -528,10 +610,11 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
             continue
 
         out.matched += 1
-        if first_run:
+        if sc.gray:
+            # 灰度站只记录不发信;转正后新命中才进待发队列(已记录的不补发)。对灰度站来说这本身就等于基线
+            status = "gray"
+        elif first_run:
             status = "baselined"
-        elif sc.gray:
-            status = "gray"   # 灰度站只记录不发信;转正后新命中才进待发队列(已记录的不补发)
         else:
             status = "pending"
         repo.save_notice(
@@ -561,7 +644,9 @@ def _run_site(conn, sc: SiteConfig, matcher: KeywordMatcher, config: AppConfig,
     except Exception:
         log.exception("seen_titles 写入失败(只影响 vocab 预演)")
     _write_site_run(conn, run_id, window, out)
-    repo.health_update(conn, sc.key, ok=True, status=out.status)
+    # partial 不推进「最近成功时间」:窗口没被翻完的那一段,下一轮仍要从旧水位起算接着补
+    repo.health_update(conn, sc.key, ok=True, status=out.status,
+                     advance=(out.status in ("ok", "empty")))
     return out
 
 

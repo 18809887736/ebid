@@ -240,22 +240,32 @@ class Mailer:
         if pending and not any(results.values()) and agently_cfg.get("agently_interim"):
             receiver = (agently_cfg.get("agently_receiver") or "").strip()
             done = repo.delivered_keys(self.conn, "agently", receiver) if receiver else set()
-            todo = [r["dedup_key"] for r in pending if r["dedup_key"] not in done]
-            if receiver and todo:
+            todo_rows = [r for r in pending if r["dedup_key"] not in done]
+            todo = [r["dedup_key"] for r in todo_rows]
+            if receiver and todo_rows:
+                # 正文只含这次要发的公告:SMTP 故障期间每轮都有新的待发,不能把上次备援已发过的再发一遍
+                if len(todo_rows) != len(pending):
+                    html_part, text_part = build_digest(todo_rows, site_names)
                 ok = False
                 try:
-                    ok = bool(agently_send(receiver, subject, html_part, exe=agently_exe))
+                    ok = bool(agently_send(receiver, f"bidwatch 新标 {len(todo_rows)} 条" + subject_suffix,
+                                         html_part, exe=agently_exe))
                 except Exception as e:
                     log.error("agently 备援发送异常: %s", e)
                 if ok:
                     repo.record_delivery(self.conn, todo, "agently", receiver, success=True)
-                log.info("agently 备援: %s(%d 条)", "成功" if ok else "失败", len(todo))
+                    results["_fallback_ok"] = True   # 备援送达:日报也算已发,由引擎据此记账
+                log.info("agently 备援: %s(%d 条)", "成功" if ok else "失败", len(todo_rows))
 
         complete = [r["dedup_key"] for r in pending
                     if all(results.get(n) for n, _, _ in channels)]
         if complete:
             repo.mark_notified(self.conn, complete)
 
+        if results.get("_fallback_ok"):
+            # 主通道全失败、但备援把该发的都发出去了:公告与日报已送达,不算「双失败」;
+            # 主通道坏了这件事由引擎每天提醒一次去修
+            return "sent_via_fallback", False, results
         dual_fail = len(channels) > 0 and not any(results.values())
         status = "sent" if all(results.values()) else ("dual_fail" if dual_fail else "partial")
         return status, dual_fail, results

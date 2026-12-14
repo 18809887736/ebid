@@ -79,8 +79,9 @@ class StopNote:
         self.label = label
         self.reason: str | None = None
 
-    def set(self, reason: str) -> None:
+    def set(self, reason: str) -> "StopNote":
         self.reason = reason
+        return self   # 返回 self,支持 StopNote(ctx, label).set(...).finish(...) 的链式写法
 
     def finish(self, last_page_full: bool, max_pages: int) -> str:
         if self.reason is None:

@@ -167,18 +167,34 @@ def mark_slot_done(conn: sqlite3.Connection, day: str, slot: str, run_id: str) -
 
 # ---------- negcache(FR-21/22) ----------
 
-def negcache_add(conn: sqlite3.Connection, site: str, native_id: str, reason: str) -> None:
+def negcache_add(conn: sqlite3.Connection, site: str, native_id: str, reason: str,
+               vocab_hash: str | None = None) -> None:
+    """记「正文已取且未命中」。vocab_hash 是判定时所用核心词库的指纹:词库变了,旧记录自动失效。"""
     conn.execute(
-        "INSERT OR REPLACE INTO negcache (site, native_id, tried_at, reason) VALUES (?,?,?,?)",
-        (site, native_id, now(), reason),
+        "INSERT OR REPLACE INTO negcache (site, native_id, tried_at, reason, vocab_hash) VALUES (?,?,?,?,?)",
+        (site, native_id, now(), reason, vocab_hash),
     )
     conn.commit()
 
 
-def negcache_has(conn: sqlite3.Connection, site: str, native_id: str) -> bool:
-    return conn.execute(
-        "SELECT 1 FROM negcache WHERE site=? AND native_id=?", (site, native_id)
-    ).fetchone() is not None
+def negcache_has(conn: sqlite3.Connection, site: str, native_id: str,
+                vocab_hash: str | None = None) -> bool:
+    """是否已判定过「未命中」。带了词库指纹时,只有指纹相同才算数——
+    用户加了新词之后,以前判为未命中的公告要重新取正文再判一次。"""
+    row = conn.execute(
+        "SELECT vocab_hash FROM negcache WHERE site=? AND native_id=?", (site, native_id)
+    ).fetchone()
+    if row is None:
+        return False
+    return row[0] == vocab_hash if vocab_hash is not None else True
+
+
+def negcache_prune(conn: sqlite3.Connection, keep_days: int = 120) -> int:
+    """负缓存保留期:到期后重新取正文再判,兜住词库之外的判断条件变化。"""
+    cutoff = (clock.now() - timedelta(days=keep_days)).isoformat(timespec="seconds")
+    cur = conn.execute("DELETE FROM negcache WHERE tried_at < ?", (cutoff,))
+    conn.commit()
+    return cur.rowcount
 
 
 # ---------- site_health(DATA-17) ----------
@@ -187,10 +203,14 @@ def health_get(conn: sqlite3.Connection, site: str) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM site_health WHERE site=?", (site,)).fetchone()
 
 
-def health_update(conn: sqlite3.Connection, site: str, *, ok: bool, status: str | None = None) -> None:
+def health_update(conn: sqlite3.Connection, site: str, *, ok: bool, status: str | None = None,
+                advance: bool = True) -> None:
+    """更新站点健康状态。ok 时连续失败清零;advance=False(partial)时不动最近成功时间,
+    这样下一轮的采集窗口仍从旧水位起算,没翻到的那段不会被跳过。"""
     cur = health_get(conn, site)
     if ok:
-        consec, last_ok = 0, now()
+        consec = 0
+        last_ok = now() if advance else (cur["last_ok_at"] if cur else None)
     else:
         consec = (cur["consec_fail"] if cur else 0) + 1
         last_ok = cur["last_ok_at"] if cur else None

@@ -201,7 +201,10 @@ class ChdtpAdapter(SiteAdapter):
                 await page.wait_for_timeout(1200)   # 礼貌间隔(01 §3)
 
         if blocked == len(_LIST_FRAMES):
-            raise RuntimeError("华电三个静态列表全部未取得(疑似会话未建立/反爬升级),按 blocked 上报")
+            raise RuntimeError("华电三个静态列表未取得(疑似会话未建立/反爬升级),按 blocked 上报")
+        if blocked:
+            # 只缺一两个时也必须上报:缺的类目整轮漏采,不说的话站点状态仍是 ok
+            StopNote(ctx, "列表帧").set(f"请求失败({blocked}/{len(_LIST_FRAMES)} 个列表帧未取得)").finish(False, 0)
         for it in items:
             yield it
 

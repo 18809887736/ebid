@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS negcache (
   native_id TEXT NOT NULL,
   tried_at TEXT NOT NULL,
   reason TEXT,
+  vocab_hash TEXT,                 -- 判定时所用核心词库的指纹;词库变了旧记录自动失效
   PRIMARY KEY (site, native_id)
 );
 
@@ -132,6 +133,7 @@ _MIGRATIONS = (
     "ALTER TABLE notices ADD COLUMN project_no TEXT",      # 项目/招标编号(DATA-02)
     "ALTER TABLE notices ADD COLUMN channel TEXT",         # 采集通道(DATA-02)
     "DROP TABLE IF EXISTS seen_titles",   # 词库预演素材表的旧版(按链接去重,已由 scanned_titles 取代)
+    "ALTER TABLE negcache ADD COLUMN vocab_hash TEXT",   # 负缓存带词库指纹
 )
 
 

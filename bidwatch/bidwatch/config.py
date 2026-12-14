@@ -76,11 +76,16 @@ def load_config(path: Path) -> AppConfig:
             raise ConfigError(f"schedule.runs 的时间格式应为 HH:MM,得到: {t!r}({path})")
 
     kw = raw.get("keywords") or {}
+    for list_key in ("include", "batch_penetrate", "exclude"):
+        value = kw.get(list_key)
+        if value is not None and not isinstance(value, list):
+            # 写成字符串时会被逐字符拆开(「AVC」→ A / V / C),几乎命中所有标题——必须当场报错(RR-09)
+            raise ConfigError(f"keywords.{list_key} 必须是列表(YAML 里每行一个词),得到: {value!r}({path})")
     include = [w for w in (kw.get("include") or []) if str(w).strip()]
     if not include:
         raise ConfigError(f"keywords.include 不能为空({path})")
 
-    span = int(raw.get("pub_date_span_days", 30))
+    span = _int_or_config_error(raw.get("pub_date_span_days", 30), "pub_date_span_days", path)
     if span <= 0:
         raise ConfigError(f"pub_date_span_days 必须为正数,得到: {span}({path})")
 
@@ -107,7 +112,7 @@ def load_config(path: Path) -> AppConfig:
         return SmtpConfig(
             provider=str(s.get("provider", "")),
             host=str(s.get("host", "")),
-            port=int(s.get("port", 465)),
+            port=_int_or_config_error(s.get("port", 465), f"notify.{name}.port", path),
             ssl=bool(s.get("ssl", True)),
             sender=str(s.get("sender", "")),
             receiver=str(s.get("receiver", "")),
@@ -138,3 +143,11 @@ def find_credential_violations(raw: dict, prefix: str = "") -> list[str]:
         elif str(k).lower() in CREDENTIAL_KEYS and v not in (None, ""):
             hits.append(path)
     return hits
+
+
+def _int_or_config_error(value, field: str, path) -> int:
+    """数值字段转换失败时报 ConfigError 并指明字段,而不是抛裸 ValueError(RR-09)。"""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{field} 必须是整数,得到: {value!r}({path})") from None

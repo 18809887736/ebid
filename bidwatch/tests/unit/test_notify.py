@@ -180,7 +180,9 @@ def test_agently_fallback_when_smtp_down_no_spam(mail_env, tmp_path: Path, monke
 
     m = Mailer(cfg, conn, sender_func=lambda *a, **k: False)   # SMTP 全部失败
     status, dual_fail, results = m.send_pending()
-    assert status == "dual_fail" and dual_fail is True      # SMTP 故障照常上报(spool/toast/退出码 3)
+    # 备援把该发的都发出去了:不算双失败,但要标出「主通道坏了」,由引擎每天提醒一次去修
+    assert status == "sent_via_fallback" and dual_fail is False
+    assert results.get("_fallback_ok") is True
     assert calls == ["me@qq.com"]                            # 备援已先行送达
     assert repo.delivered_keys(conn, "agently", "me@qq.com")  # 台账有记录
     assert repo.get_pending(conn)                            # 公告仍待发,等 SMTP 补发

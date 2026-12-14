@@ -74,6 +74,7 @@ def run_task(task: str, keywords: list[str], *, exe: str = "ego-browser",
             done_err = msg.get("error") or None
     if proc.returncode != 0 and not rows:
         return EgoResult(rows=[], ok=False, error=done_err or f"退出码 {proc.returncode}")
-    if not done_ok and not rows:
-        return EgoResult(rows=[], ok=False, error=done_err or "桥未报告完成")
-    return EgoResult(rows=rows, ok=True, error=done_err)
+    if not done_ok:
+        # 中途失败时可能已经有部分行:仍按失败处理,否则只查到前几个关键词的那一轮会被当成完整成功
+        return EgoResult(rows=rows, ok=False, error=done_err or "桥未报告完成")
+    return EgoResult(rows=rows, ok=True, error=None)
