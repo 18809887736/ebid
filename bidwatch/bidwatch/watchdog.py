@@ -186,9 +186,10 @@ def run_watchdog(now: datetime | None = None, notify_fn=None) -> int:
 
     # 5) 环境:磁盘 / ego 可执行
     try:
-        free_gb = shutil.disk_usage("C:").free / 1024 ** 3
+        disk = Path(paths.RUNTIME_DIR).resolve().anchor or "/"   # Windows: C:\  Linux/WSL: /
+        free_gb = shutil.disk_usage(disk).free / 1024 ** 3
         if free_gb < DISK_MIN_GB:
-            alert("磁盘", f"C 盘余量 {free_gb:.1f} GB,低于 {DISK_MIN_GB} GB")
+            alert("磁盘", f"{disk} 余量 {free_gb:.1f} GB,低于 {DISK_MIN_GB} GB")
     except Exception:
         pass
     try:

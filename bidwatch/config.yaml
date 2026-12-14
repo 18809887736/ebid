@@ -63,14 +63,16 @@ notify:
   # 两阶段确认由引擎自动完成(监控日报发给机主本人,v1 验证的设计行为)。
   agently_interim: true
   agently_receiver: "1783602@qq.com"
-  agently_exe: "C:\\Users\\17836\\AppData\\Local\\Volta\\bin\\agently-cli.CMD"
+  agently_exe:   # 按平台配置;没配的平台(Linux/WSL)按 PATH 找 agently-cli
+    windows: "C:\\Users\\17836\\AppData\\Local\\Volta\\bin\\agently-cli.CMD"
   # 单通道(QQ):2026-12-11 用户改定只用 QQ 邮箱,163 撤下(D-22);FR-30 多渠道代码语义保留
   smtp_primary:   { provider: "qq",  host: "smtp.qq.com",   port: 465, ssl: true, sender: "1783602@qq.com", receiver: "1783602@qq.com" }
 
 nodes:
   ego:
     # PATH 里的 ego-browser 链接仍失效(P-12),先用全路径;doctor 会持续检查
-    exe: "C:\\Program Files\\Citro Labs\\ego lite\\Application\\0.6.4.33\\ego-browser.exe"
+    exe:   # 按平台配置;ego lite 只有 Windows 版,Linux/WSL 不配置(按 PATH 找 ego-browser)
+      windows: "C:\\Program Files\\Citro Labs\\ego lite\\Application\\0.6.4.33\\ego-browser.exe"
     timeout_s: 240        # FR-14 单站超时
   local:
     headless: true

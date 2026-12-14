@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -11,6 +12,55 @@ import yaml
 _TIME_RE = re.compile(r"^\d{2}:\d{2}$")
 # 红线字段(设计稿 §10):这些键出现在 config.yaml 且非空即违规,由 doctor 断言
 CREDENTIAL_KEYS = {"password", "secret", "token", "auth_code", "authorization_code", "api_key"}
+
+
+# ---------- 按平台取值 ----------
+# config.yaml 里任何值都可以写成按平台的映射,例如:
+#   exe:
+#     windows: "C:\\Program Files\\...\\ego-browser.exe"
+#     linux: "/opt/ego/ego-browser"
+# 加载时按当前平台取值:先找本平台(windows / linux / darwin),非 Windows 再找 posix,最后找 default;
+# 都没有就当这个键没配,代码里的默认值生效(例如按 PATH 找 ego-browser)。普通映射不受影响。
+_PLATFORM_KEYS = frozenset({"windows", "linux", "darwin", "posix", "default"})
+_MISSING = object()
+
+
+def current_platform() -> str:
+    if sys.platform.startswith("win"):
+        return "windows"
+    if sys.platform.startswith("linux"):
+        return "linux"
+    return sys.platform
+
+
+def _is_platform_map(value) -> bool:
+    return (isinstance(value, dict) and bool(value)
+            and all(isinstance(k, str) and k in _PLATFORM_KEYS for k in value))
+
+
+def resolve_platform_values(obj, platform: str | None = None):
+    """返回按平台取值后的新对象(不修改传入的 obj)。"""
+    plat = platform or current_platform()
+    order = [plat] + ([] if plat == "windows" else ["posix"]) + ["default"]
+
+    def walk(value):
+        if _is_platform_map(value):
+            value = next((value[k] for k in order if k in value), _MISSING)
+            if value is _MISSING:
+                return _MISSING
+        if isinstance(value, dict):
+            out = {}
+            for k, v in value.items():
+                r = walk(v)
+                if r is not _MISSING:
+                    out[k] = r
+            return out
+        if isinstance(value, list):
+            return [r for r in (walk(v) for v in value) if r is not _MISSING]
+        return value
+
+    result = walk(obj)
+    return {} if result is _MISSING else result
 
 
 class ConfigError(Exception):
@@ -66,6 +116,7 @@ def load_config(path: Path) -> AppConfig:
         raise ConfigError(f"YAML 解析失败({path}): {e}") from e
     if not isinstance(raw, dict):
         raise ConfigError(f"配置顶层必须是映射({path})")
+    raw = resolve_platform_values(raw)   # 按平台取值(windows / linux / posix / default)
 
     schedule = raw.get("schedule") or {}
     runs = schedule.get("runs") or []
