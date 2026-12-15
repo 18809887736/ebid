@@ -15,12 +15,12 @@ def test_load_real_repo_config():
     assert "AVC" in cfg.include and "二次设备" in cfg.batch_penetrate and "保洁" in cfg.exclude
     assert cfg.schedule_runs == ["08:30", "14:30"]
     assert cfg.pub_date_span_days == 30
-    # 上线态:一期 5 站(D-18)启用并通知;2026-12-11 实测通过的三站以灰度接入(只记录不发信):
-    # W07 国能e购、W08 华能(ego 节点)、W09 电工专区
-    notifying = {"chnenergy", "cweme", "chdtp", "sgcc", "cdt_portal"}
-    gray = {"sgcc_etp", "neep", "chng"}
-    assert {s.key for s in cfg.enabled_sites()} == notifying | gray
-    assert {s.key for s in cfg.enabled_sites() if s.gray} == gray
+    # 上线态:一期 5 站(D-18)+ 2026-12-11 以灰度接入的三站(W07 国能e购、W08 华能(ego 节点)、W09 电工专区),
+    # 三站于 2026-12-15 灰度转正——八站全部正常通知,没有灰度站;国电投(espic)不自动化
+    notifying = {"chnenergy", "cweme", "chdtp", "sgcc", "cdt_portal", "sgcc_etp", "neep", "chng"}
+    assert {s.key for s in cfg.enabled_sites()} == notifying
+    assert {s.key for s in cfg.enabled_sites() if s.gray} == set()
+    assert cfg.sites["espic"].enabled is False
     assert cfg.sites["chng"].node == "ego"
     # 2026-12-11 上线:agently 过渡通道实测送达,notify 已开;SMTP 授权码就位后叠加为第二通道
     assert cfg.notify_enabled is True
