@@ -46,6 +46,9 @@ def is_private_host(host: str) -> bool:
 def allowed_hosts(base_url: str, extra_hosts=()) -> set[str]:
     """入口地址与额外主机里的主机名集合;额外主机可以直接写主机名。"""
     hosts = set()
+    if isinstance(extra_hosts, str):
+        # 单个主机误写成 ("host")(少了逗号就是字符串)时会被逐字符拆开、白名单形同虚设——按一个主机处理
+        extra_hosts = (extra_hosts,)
     for candidate in (base_url, *(extra_hosts or ())):
         text = str(candidate or "").strip()
         if "://" not in text:

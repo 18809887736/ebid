@@ -55,6 +55,20 @@ class SiteOutcome:
         return self.status in ("error", "blocked")
 
 
+def _slot_day(config, slot: str, now: datetime) -> str:
+    """槽位归属日(FR-02):还没到该槽今天的触发时刻,说明这是任务计划补跑的昨天的槽位。
+    槽位名不在 config.schedule.runs 里(或配置缺失)时按今天算。"""
+    from .schedule import slot_names
+    runs = [str(t) for t in (getattr(config, "schedule_runs", None) or [])]
+    try:
+        h, m = map(int, runs[slot_names(runs).index(slot)].split(":"))
+    except (ValueError, IndexError):
+        return now.strftime("%Y-%m-%d")
+    if (now.hour, now.minute) < (h, m):
+        return (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    return now.strftime("%Y-%m-%d")
+
+
 _current_run_id: str | None = None   # 本进程正在执行的轮次;兜底异常时用它把轮次标成失败而不是永远「运行中」
 
 
@@ -121,11 +135,18 @@ def _run_round_impl(cfg_path: Path | None = None, *, trigger: str = "manual", sl
         conn = db.connect(paths.DB_PATH)
         db.init_schema(conn)
 
+        # 持有锁时不可能有别的轮次在跑:没有结束时间的旧记录是被中断的进程留下的,标成失败
+        for stale_id in repo.close_abandoned_runs(conn, exitcodes.ALERT):
+            log.warning("轮次 %s 没有正常结束(进程被中断),已记为失败", stale_id)
+
         watchdog_note = _check_watchdog_heartbeat(conn)
 
-        # 定时槽位幂等(FR-02):每槽每天只算一次,已完成直接跳过
-        if trigger == "scheduled" and slot and repo.slot_done(conn, clock.now().strftime("%Y-%m-%d"), slot):
-            log.info("槽位 %s 当日已完成,跳过本轮", slot)
+        # 定时槽位幂等(FR-02):每槽每天只算一次,已完成直接跳过。
+        # 槽位归属日不一定是今天:机器睡过了昨天的槽位,任务计划会在醒来后补跑(StartWhenAvailable),
+        # 那一轮属于昨天——记到今天会让今天真正的槽位被当成已完成而跳过(2026-12-14 实测)
+        slot_day = _slot_day(config, slot, clock.now()) if slot else None
+        if trigger == "scheduled" and slot and repo.slot_done(conn, slot_day, slot):
+            log.info("槽位 %s(%s)已完成,跳过本轮", slot, slot_day)
             conn.close()
             return exitcodes.OK
 
@@ -243,8 +264,8 @@ def _run_round_impl(cfg_path: Path | None = None, *, trigger: str = "manual", sl
             log.info("[基线] 本轮首次建档的站点 %s:命中 %d 条只建档不发信",
                     ", ".join(baselined), sum(o.matched for o in outcomes if o.baselined))
         if slot and overall == exitcodes.OK:
-            repo.mark_slot_done(conn, clock.now().strftime("%Y-%m-%d"), slot, run_id)
-            log.info("槽位完成: %s", slot)
+            repo.mark_slot_done(conn, slot_day, slot, run_id)
+            log.info("槽位完成: %s(%s)", slot, slot_day)
 
         try:
             bak = backup.backup_daily(conn, paths.DB_PATH, paths.BACKUP_DIR)

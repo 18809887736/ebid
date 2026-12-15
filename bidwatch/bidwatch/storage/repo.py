@@ -145,6 +145,22 @@ def finish_run(conn: sqlite3.Connection, run_id: str, exit_code: int, new_hits: 
     conn.commit()
 
 
+ABANDONED_RUN_NOTE = "进程中断:轮次没有正常结束(机器睡眠/关机,或超过任务计划的运行时限被终止)"
+
+
+def close_abandoned_runs(conn: sqlite3.Connection, exit_code: int) -> list[str]:
+    """把没有结束时间的旧轮次标成失败。只能在持有轮次锁时调用:此时不可能有别的轮次在跑,
+    没结束的记录一定是被中断的进程留下的(否则它会永远显示「运行中」)。"""
+    stale = [r[0] for r in conn.execute("SELECT run_id FROM runs WHERE finished_at IS NULL")]
+    if stale:
+        conn.executemany(
+            "UPDATE runs SET finished_at=?, exit_code=?, sites_json=? WHERE run_id=? AND finished_at IS NULL",
+            [(now(), exit_code, json.dumps({"error": ABANDONED_RUN_NOTE}, ensure_ascii=False), rid)
+             for rid in stale])
+        conn.commit()
+    return stale
+
+
 def last_ok_run(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return conn.execute(
         "SELECT * FROM runs WHERE exit_code=0 ORDER BY started_at DESC LIMIT 1"
