@@ -78,10 +78,15 @@ def build_status(conn: sqlite3.Connection, recent_rounds: int = 5) -> list[str]:
 
 
 def print_status() -> int:
-    from .history import _ro_conn
+    from . import exitcodes
+    from .history import DatabaseMissing, _ro_conn
 
     paths.ensure_runtime_dirs()
-    conn = _ro_conn()
+    try:
+        conn = _ro_conn()
+    except DatabaseMissing as e:
+        print(e)
+        return exitcodes.ALERT
     try:
         for line in build_status(conn):
             print(line)

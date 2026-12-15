@@ -145,9 +145,13 @@ def main(argv: list[str] | None = None) -> int:
         return exitcodes.OK
 
     if args.cmd == "history":
-        from .history import export_csv, print_history, query_notices
-        rows = query_notices(kw=args.kw, site=args.site, status=args.status,
-                             days=args.days, limit=args.limit)
+        from .history import DatabaseMissing, export_csv, print_history, query_notices
+        try:
+            rows = query_notices(kw=args.kw, site=args.site, status=args.status,
+                                 days=args.days, limit=args.limit)
+        except DatabaseMissing as e:
+            print(e)
+            return exitcodes.ALERT
         print_history(rows)
         if args.export:
             out = export_csv(rows, args.export)

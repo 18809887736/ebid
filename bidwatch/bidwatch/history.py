@@ -13,8 +13,14 @@ from . import paths
 from .matcher import KeywordMatcher
 
 
+class DatabaseMissing(RuntimeError):
+    """库文件还不存在(新装、换了机器或还没跑过一轮)。只读工具不建库,给出下一步提示而不是抛 Traceback。"""
+
+
 def _ro_conn(db_path: Path | None = None) -> sqlite3.Connection:
     p = Path(db_path or paths.DB_PATH).resolve()
+    if not p.is_file():
+        raise DatabaseMissing(f"还没有数据库: {p}\n先跑一轮( bw run )生成数据后再查看。")
     conn = sqlite3.connect(p.as_uri() + "?mode=ro", uri=True, timeout=10)
     conn.row_factory = sqlite3.Row
     return conn
@@ -101,7 +107,11 @@ def preview_vocab(db_path: Path | None = None, days: int = 7, include: list[str]
         print("词库 include 为空,无法预演")
         return 2
     matcher = KeywordMatcher(include, batch_penetrate, exclude)
-    conn = _ro_conn(db_path)
+    try:
+        conn = _ro_conn(db_path)
+    except DatabaseMissing as e:
+        print(e)
+        return 2
     try:
         rows = repo.seen_titles_recent(conn, days)
     finally:
