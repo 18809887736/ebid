@@ -41,19 +41,19 @@ keywords:
   # 照常通知并标注「正文未获取」,而不是当成「看过正文、不相关」悄悄丢掉(G-01 宁重勿漏)。嫌多可改为 false
   notify_when_body_unreadable: true
 
-# 站点开关(FR-08)。一期 5 站按 D-18,但 bidwatch 尚未完成标定灰度,
-# 全部保持 enabled:false,上线灰度时逐站打开(03 §10 接入流程)。
+# 站点开关(FR-08)。新站接入时加 gray: true 只记录不发信,观察后去掉即转正(03 §10 接入流程,RUNBOOK §7)。
+# 2026-12-15 起八站全部正常通知;国电投不自动化。
 sites:
   chnenergy:  { name: "国能E招",            enabled: true, url: "http://www.chnenergybidding.com.cn" }
   cweme:      { name: "大唐集团电商(犀维)",  enabled: true, url: "https://www.cweme.cn" }
   chdtp:      { name: "华电集团电商",        enabled: true, url: "https://www.chdtp.com/pages/wzglS/cgxx/caigou.jsp?cgtype=4" }
   sgcc:       { name: "国家电网ECP2.0",     enabled: true, url: "https://ecp.sgcc.com.cn" }
-  sgcc_etp:   { name: "国网电工交易专区",    enabled: true, gray: true, url: "https://sgccetp.com.cn/portal/" }   # SITE-14 已实测(2026-12-11,纯 HTTP 可取);灰度只记录不发信,观察后去掉 gray
+  sgcc_etp:   { name: "国网电工交易专区",    enabled: true, url: "https://sgccetp.com.cn/portal/" }   # SITE-14 已实测(2026-12-11,纯 HTTP 可取);2026-12-15 灰度转正(15 轮:14 ok、1 真空窗)
   cdt_portal: { name: "大唐cdt-ec门户",     enabled: true, url: "https://www.cdt-ec.com/notice/moreController/toMore?globleType=0", node: "ego" }
   # 二期(D-18):espic / chng / neep,见 docs/design/架构设计.md §15
   espic:      { name: "国电投电能易购",      enabled: false, url: "https://ebid.espic.com.cn/", node: "ssh_linux" }
-  chng:       { name: "华能集团电商",        enabled: true, gray: true, url: "https://ec.chng.com.cn/channel/home/#/", node: "ego" }   # W08:2026-12-11 实测本机无头过不了防护、ego 真实浏览器可取;灰度只记录不发信
-  neep:       { name: "国家能源e购",        enabled: true, gray: true, url: "https://www.neep.shop/" }   # W07:2026-12-11 实测有公开 JSONP 接口(逐核心词查询);灰度只记录不发信
+  chng:       { name: "华能集团电商",        enabled: true, url: "https://ec.chng.com.cn/channel/home/#/", node: "ego" }   # W08:2026-12-11 实测本机无头过不了防护、ego 真实浏览器可取;2026-12-15 灰度转正(14 轮全 ok)
+  neep:       { name: "国家能源e购",        enabled: true, url: "https://www.neep.shop/" }   # W07:2026-12-11 实测有公开 JSONP 接口(逐核心词查询);2026-12-15 灰度转正(15 轮全 ok,19 条命中全部相关)
 
 notify:
   enabled: true           # 2026-12-11 上线:agently 过渡通道实测送达;SMTP 授权码就位后叠加为第二通道
