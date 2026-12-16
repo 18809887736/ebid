@@ -1,7 +1,7 @@
 """一次性数据迁移(Q-10/设计稿 §6):
 
-- v2.1 `ebid-monitor/data/ebid.db` 的 12 条待发(notified_at IS NULL)→ 新库 pending;首封邮件发出前由用户过目。
-- v1 `old/data/seen.json` 的 63 条已通知 → 新库 notified(去重键用规范标题哈希,与 FR-12 跨度过滤共同防重复)。
+- v2.1 `legacy/ebid-monitor/data/ebid.db` 的 12 条待发(notified_at IS NULL)→ 新库 pending;首封邮件发出前由用户过目。
+- v1 `legacy/old/data/seen.json` 的 63 条已通知 → 新库 notified(去重键用规范标题哈希,与 FR-12 跨度过滤共同防重复)。
 华电旧行 notice_type 是采购类别(货物/服务/工程,DATA-07 口径问题),统一映射为 非招标公告。
 """
 

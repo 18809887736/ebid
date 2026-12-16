@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bidwatch"
-version = "0.3.0"
+version = "0.3.1"
 description = "电力 AVC/AGC 招标公告监控(单机 Windows 本机版,见 docs/design/架构设计.md)"
 requires-python = ">=3.12"
 # 外部依赖固定到确切版本(NFR-14):升级步骤见 RUNBOOK「依赖升级」

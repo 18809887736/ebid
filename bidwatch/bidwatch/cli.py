@@ -38,8 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     p_it.add_argument("--remove", action="store_true", help="移除已注册任务")
 
     p_mg = sub.add_parser("migrate", help="导入 v2.1/v1 旧数据(Q-10;首封邮件发出前由用户过目)")
-    p_mg.add_argument("--legacy-db", default=str(paths.PACKAGE_ROOT.parent / "ebid-monitor" / "data" / "ebid.db"))
-    p_mg.add_argument("--v1-seen", default=str(paths.PACKAGE_ROOT.parent / "old" / "data" / "seen.json"))
+    p_mg.add_argument("--legacy-db", default=str(paths.PACKAGE_ROOT.parent / "legacy" / "ebid-monitor" / "data" / "ebid.db"))
+    p_mg.add_argument("--v1-seen", default=str(paths.PACKAGE_ROOT.parent / "legacy" / "old" / "data" / "seen.json"))
     p_mg.add_argument("--dry-run", action="store_true")
 
     p_h = sub.add_parser("history", help="只读检索历史公告/导出 CSV(OPS-11)")
